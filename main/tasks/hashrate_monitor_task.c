@@ -12,6 +12,7 @@
 #define POLL_RATE 5000
 #define EMA_ALPHA 12
 #define BM1370_HASH_DOMAINS 4
+#define MIN_COUNTER_INTERVAL_MS (POLL_RATE / 2)
 
 #define HASH_CNT_LSB 0x100000000uLL // Hash counters are incremented on difficulty 1 (2^32 hashes)
 #define HASHRATE_UNIT 0x100000uLL // Hashrate register unit (2^24 hashes)
@@ -78,6 +79,16 @@ static void update_hash_counter(uint32_t time_ms, uint32_t value, measurement_t 
     uint32_t previous_time_ms = measurement[asic_nr].time_ms;
     if (previous_time_ms != 0) {
         uint32_t duration_ms = time_ms - previous_time_ms;
+        // time_ms is when we processed the reply, not when the chip sent it.
+        // If the result task was blocked (e.g. a share write stuck on a dead
+        // pool socket), queued replies from several polls arrive back to back:
+        // a full poll's worth of counts over a few ms reads as PH/s. Skip
+        // those and keep the old baseline; the counters are cumulative, so the
+        // next on-time read covers the whole gap.
+        if (duration_ms < MIN_COUNTER_INTERVAL_MS) {
+            ESP_LOGD(TAG, "ASIC %d: counter read only %"PRIu32"ms after the last one, skipping", asic_nr, duration_ms);
+            return;
+        }
         uint32_t counter = value - measurement[asic_nr].value; // Compute counter difference, handling uint32_t wraparound
         measurement[asic_nr].hashrate = hash_counter_to_ghs(duration_ms, counter);
         ESP_LOGD(TAG, "ASIC %d: counter delta=%"PRIu32", duration=%"PRIu32"ms, hashrate=%.2f GH/s",

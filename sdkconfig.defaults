@@ -41,3 +41,9 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_NONE=y
 CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH="main/certs/ca_bundle.pem"
 CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+# Pool TLS: keep all mbedTLS allocations (record buffers, cert chain, PSA
+# state) in PSRAM. Internal RAM is too tight while mining, and plain malloc
+# would still put every block under 16 KB there. PSRAM is mandatory on all
+# boards (self-test fails without it).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
