@@ -13,7 +13,7 @@
 #include "create_jobs_task.h"
 #include "hashrate_monitor_task.h"
 #include "esp_netif.h"
-#include "esp_netif_sntp.h"
+#include "time_sync.h"
 #include "system.h"
 #include "http_server.h"
 #include "nvs_config.h"
@@ -149,6 +149,9 @@ void app_main(void)
 
     SYSTEM_init_system(&GLOBAL_STATE);
 
+    // Before any task formats a local time
+    time_sync_init();
+
     // pull the wifi credentials and hostname out of NVS
     char * wifi_ssid = nvs_config_get_string(NVS_CONFIG_WIFI_SSID, WIFI_SSID);
     char * wifi_pass = nvs_config_get_string(NVS_CONFIG_WIFI_PASS, WIFI_PASS);
@@ -184,10 +187,7 @@ void app_main(void)
         strncpy(GLOBAL_STATE.SYSTEM_MODULE.wifi_status, "Connected!", 20);
 
         // TLS (pools, GitHub OTA) checks certificate dates against this clock
-        esp_sntp_config_t sntp_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-        if (esp_netif_sntp_init(&sntp_config) != ESP_OK) {
-            ESP_LOGE(TAG, "SNTP init failed, TLS connections fail until the clock is set");
-        }
+        time_sync_start();
     } else if (result_bits & WIFI_FAIL_BIT) {
         ESP_LOGE(TAG, "Failed to connect to SSID: %s", wifi_ssid);
         strncpy(GLOBAL_STATE.SYSTEM_MODULE.wifi_status, "Failed to connect", 20);

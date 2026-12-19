@@ -21,6 +21,7 @@
 #include "lwip/inet.h"
 
 #include "system.h"
+#include "time_sync.h"
 #include "INA260.h"
 #include "adc.h"
 #include "connect.h"
@@ -338,6 +339,12 @@ void SYSTEM_notify_rejected_share(GlobalState * GLOBAL_STATE, int pool_id, char 
 void SYSTEM_notify_new_ntime(GlobalState * GLOBAL_STATE, uint32_t ntime)
 {
     SystemModule * module = &GLOBAL_STATE->SYSTEM_MODULE;
+
+    // NTP is far more accurate than a pool's ntime, which can lag by
+    // minutes. Only fall back to ntime while NTP hasn't answered.
+    if (time_sync_is_synced()) {
+        return;
+    }
 
     // Hourly clock sync
     if (module->lastClockSync + (60 * 60) > ntime) {

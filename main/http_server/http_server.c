@@ -43,6 +43,7 @@
 #include "sv2_protocol.h"
 #include "power.h"
 #include "system.h"
+#include "time_sync.h"
 #include "vcore.h"
 
 static const char * TAG = "http_server";
@@ -669,6 +670,16 @@ static esp_err_t PATCH_update_settings(httpd_req_t * req)
         return ESP_OK;
     }
 
+    // Reject bad time settings before anything else is saved
+    cJSON * ntp_server = cJSON_GetObjectItem(root, "ntpServer");
+    cJSON * tz_item = cJSON_GetObjectItem(root, "timezone");
+    if ((ntp_server && (!cJSON_IsString(ntp_server) || !time_sync_valid_server(ntp_server->valuestring))) ||
+        (tz_item && (!cJSON_IsString(tz_item) || !time_sync_valid_timezone(tz_item->valuestring)))) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid ntpServer or timezone");
+        return ESP_OK;
+    }
+
     stratum_url_parse_result_t stratum_url_result = {0};
     stratum_url_parse_result_t fallback_stratum_url_result = {0};
 
@@ -764,6 +775,12 @@ static esp_err_t PATCH_update_settings(httpd_req_t * req)
     }
     if ((item = cJSON_GetObjectItem(root, "poolMode")) != NULL) {
         nvs_config_set_u16(NVS_CONFIG_POOL_MODE, item->valueint ? POOL_MODE_DUAL : POOL_MODE_FALLBACK);
+    }
+    if (ntp_server) {
+        time_sync_set_server(ntp_server->valuestring);
+    }
+    if (tz_item) {
+        time_sync_set_timezone(tz_item->valuestring);
     }
     if ((item = cJSON_GetObjectItem(root, "poolBalance")) != NULL) {
         int balance = item->valueint;
@@ -958,6 +975,8 @@ typedef struct {
     uint32_t generation;
     char * ssid;
     char * hostname;
+    char * ntp_server;
+    char * time_zone;
     char * stratum_url;
     char * fallback_stratum_url;
     char * stratum_user;
@@ -1005,6 +1024,8 @@ static const system_info_settings_t * get_system_info_settings(void)
 
     reload_cached_string(&info_settings.ssid, NVS_CONFIG_WIFI_SSID, CONFIG_ESP_WIFI_SSID);
     reload_cached_string(&info_settings.hostname, NVS_CONFIG_HOSTNAME, CONFIG_LWIP_LOCAL_HOSTNAME);
+    reload_cached_string(&info_settings.ntp_server, NVS_CONFIG_NTP_SERVER, TIME_SYNC_DEFAULT_SERVER);
+    reload_cached_string(&info_settings.time_zone, NVS_CONFIG_TIMEZONE, TIME_SYNC_DEFAULT_TIMEZONE);
     reload_cached_string(&info_settings.stratum_url, NVS_CONFIG_STRATUM_URL, CONFIG_STRATUM_URL);
     reload_cached_string(&info_settings.fallback_stratum_url, NVS_CONFIG_FALLBACK_STRATUM_URL, CONFIG_FALLBACK_STRATUM_URL);
     reload_cached_string(&info_settings.stratum_user, NVS_CONFIG_STRATUM_USER, CONFIG_STRATUM_USER);
@@ -1035,7 +1056,8 @@ static const system_info_settings_t * get_system_info_settings(void)
 
     // A string can only be NULL when an allocation failed; retry next time
     info_settings.generation = generation;
-    info_settings.loaded = info_settings.ssid && info_settings.hostname && info_settings.stratum_url &&
+    info_settings.loaded = info_settings.ssid && info_settings.hostname &&
+                           info_settings.ntp_server && info_settings.time_zone && info_settings.stratum_url &&
                            info_settings.fallback_stratum_url && info_settings.stratum_user &&
                            info_settings.fallback_stratum_user && info_settings.stratum_cert &&
                            info_settings.fallback_stratum_cert && info_settings.stratum_sv2_authority_pubkey &&
@@ -1105,6 +1127,12 @@ static esp_err_t GET_system_info(httpd_req_t * req)
     cJSON_AddStringToObject(root, "ssid", settings->ssid);
     cJSON_AddStringToObject(root, "macAddr", formattedMac);
     cJSON_AddStringToObject(root, "hostname", settings->hostname);
+    cJSON_AddStringToObject(root, "ntpServer", settings->ntp_server);
+    cJSON_AddStringToObject(root, "timezone", settings->time_zone);
+    cJSON_AddBoolToObject(root, "timeSynced", time_sync_is_synced());
+    char local_time[40];
+    time_sync_format_local(local_time, sizeof(local_time));
+    cJSON_AddStringToObject(root, "localTime", local_time);
     cJSON_AddStringToObject(root, "wifiStatus", GLOBAL_STATE->SYSTEM_MODULE.wifi_status);
     cJSON_AddNumberToObject(root, "wifiRSSI", wifi_rssi);
     cJSON_AddNumberToObject(root, "apEnabled", GLOBAL_STATE->SYSTEM_MODULE.ap_enabled);
