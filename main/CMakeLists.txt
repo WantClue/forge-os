@@ -7,6 +7,7 @@ SRCS
     "./NvsManager/src/nvs_config.c"
     "./HMI/src/input.c"
     "system.c"
+    "time_sync.c"
     "work_queue.c"
     "./NvsManager/src/nvs_device.c"
     "./http_server/http_server.c"

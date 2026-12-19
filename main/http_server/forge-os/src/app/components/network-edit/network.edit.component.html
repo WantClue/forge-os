@@ -29,9 +29,44 @@
             </div>
         </div>
 
+        <fieldset class="time-section">
+            <legend class="time-section-title">Time</legend>
+            <div class="field grid p-fluid">
+                <label htmlFor="tzZone" class="col-12 mb-2 md:col-3 md:mb-0">Timezone</label>
+                <div class="col-12 md:col-9">
+                    <div class="p-inputgroup">
+                        <p-dropdown id="tzZone" [options]="timezoneOptions" formControlName="tzZone"
+                                    [filter]="true" filterBy="label" appendTo="body"></p-dropdown>
+                        <button pButton type="button" icon="pi pi-map-marker" label="Detect" class="p-button-secondary"
+                                (click)="detectTimezone()"></button>
+                    </div>
+                    <small>
+                        Miner time: <span class="num">{{ localTime || '–' }}</span>
+                        · {{ timeSynced ? 'synced via NTP' : 'not synced yet' }}
+                    </small>
+                </div>
+            </div>
+            <div class="field grid p-fluid" *ngIf="form.get('tzZone')?.value === customTimezone">
+                <label htmlFor="tzCustom" class="col-12 mb-2 md:col-3 md:mb-0">POSIX rule</label>
+                <div class="col-12 md:col-9">
+                    <input pInputText id="tzCustom" type="text" formControlName="tzCustom"
+                           placeholder="CET-1CEST,M3.5.0,M10.5.0/3" />
+                    <small>The TZ string libc understands. Leave it empty for UTC.</small>
+                </div>
+            </div>
+            <div class="field grid p-fluid">
+                <label htmlFor="ntpServer" class="col-12 mb-2 md:col-3 md:mb-0">NTP server</label>
+                <div class="col-12 md:col-9">
+                    <input pInputText id="ntpServer" type="text" formControlName="ntpServer"
+                           placeholder="pool.ntp.org" />
+                    <small>Hostname or IP. Leave it empty for pool.ntp.org.</small>
+                </div>
+            </div>
+        </fieldset>
+
         <div class="form-actions">
             <button pButton type="button" [disabled]="!form.dirty || form.invalid" (click)="updateSystem()">Save</button>
-            <span class="form-actions-note">Network changes apply after a restart.</span>
+            <span class="form-actions-note">Wi-Fi and hostname changes apply after a restart. Time settings apply right away.</span>
         </div>
     </form>
 
