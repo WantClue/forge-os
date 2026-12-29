@@ -55,6 +55,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   public activeTab = 0;
   public plugins: IPlugin[] = [];
   public catalog: ICatalogPlugin[] = [];
+  public catalogState: 'loading' | 'ready' | 'error' = 'loading';
   public selected: ICatalogPlugin | null = null;
   public filter = 'all';
   public search = '';
@@ -76,11 +77,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   ) { }
 
   ngOnInit(): void {
-    this.pluginService.getCatalog().subscribe(catalog => {
-      this.catalog = catalog;
-      this.selected = catalog[0] ?? null;
-      this.activeTab = catalog.length ? 0 : 1;
-    });
+    this.loadCatalog();
     this.load();
     this.refresh = interval(REFRESH_MS).subscribe(() => {
       if (this.state === 'ready' && !this.busy && document.visibilityState === 'visible') this.load(true);
@@ -118,6 +115,18 @@ export class PluginsComponent implements OnInit, OnDestroy {
   }
 
   // ---------- Marketplace ----------
+
+  public loadCatalog(): void {
+    this.catalogState = 'loading';
+    this.pluginService.getCatalog().subscribe({
+      next: catalog => {
+        this.catalog = catalog;
+        this.selected = catalog[0] ?? null;
+        this.catalogState = 'ready';
+      },
+      error: () => this.catalogState = 'error'
+    });
+  }
 
   get shownCatalog(): ICatalogPlugin[] {
     const query = this.search.trim().toLowerCase();

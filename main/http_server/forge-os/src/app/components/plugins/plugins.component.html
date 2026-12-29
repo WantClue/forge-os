@@ -30,7 +30,12 @@
 
 <p-tabView *ngIf="state === 'ready'" [(activeIndex)]="activeTab">
     <p-tabPanel header="Marketplace">
-        <p *ngIf="!catalog.length" class="muted">There is no plugin marketplace yet. You can upload your own plugin in the Installed tab.</p>
+        <p *ngIf="catalogState === 'loading'" class="muted">Loading the marketplace…</p>
+        <p *ngIf="catalogState === 'ready' && !catalog.length" class="muted">There are no plugins for this ForgeOS version yet.</p>
+        <ng-container *ngIf="catalogState === 'error'">
+            <p class="muted">The marketplace could not be loaded. This device needs internet access for it. Installed plugins keep working.</p>
+            <button pButton type="button" class="p-button-secondary" label="Try again" (click)="loadCatalog()"></button>
+        </ng-container>
 
         <ng-container *ngIf="catalog.length">
             <div class="market-toolbar">

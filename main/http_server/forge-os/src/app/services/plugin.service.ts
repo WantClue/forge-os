@@ -1,13 +1,15 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { defer, delay, Observable, of } from 'rxjs';
+import { defer, delay, map, Observable, of } from 'rxjs';
+import { describePermission } from 'src/app/utils/plugin-permissions';
 import { ICatalogPlugin, IPlugin, IPluginPackage } from 'src/models/IPlugin';
 
 import { environment } from '../../environments/environment';
-import { SAMPLE_CATALOG } from './plugin-catalog.sample';
 
 const TOKEN_KEY = 'PLUGIN_TOKEN';
 const ROOT = '/api/plugins';
+/** Built from https://github.com/WantClue/bitplug */
+const CATALOG_URL = 'https://wantclue.github.io/bitplug/index.json';
 
 /** Client for the plugin management API, see main/http_server/plugin_api.c. */
 @Injectable({
@@ -43,9 +45,17 @@ export class PluginService {
     return !!sessionStorage.getItem(TOKEN_KEY);
   }
 
-  /** Empty in production until there is a real plugin index to read. */
+  /**
+   * Loaded by the browser, not by the miner. Leaves out plugins that need a
+   * permission this version does not know: the miner would refuse them.
+   */
   public getCatalog(): Observable<ICatalogPlugin[]> {
-    return of(environment.production ? [] : SAMPLE_CATALOG);
+    return this.httpClient.get<{ version: number, plugins: ICatalogPlugin[] }>(CATALOG_URL).pipe(
+      map(index => {
+        if (index.version !== 1) throw new Error('Unknown plugin index version');
+        return index.plugins.filter(plugin => plugin.permissions.every(id => describePermission(id)));
+      })
+    );
   }
 
   public list(): Observable<IPlugin[]> {

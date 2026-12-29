@@ -39,10 +39,12 @@ describe('PluginsComponent', () => {
     component = fixture.componentInstance;
   });
 
-  it('opens the installed tab when there is no catalog', () => {
+  it('keeps installed plugins usable when the marketplace is unreachable', () => {
+    service.getCatalog.and.returnValue(throwError(() => new Error('offline')));
     fixture.detectChanges();
     expect(component.state).toBe('ready');
-    expect(component.activeTab).toBe(1);
+    expect(component.catalogState).toBe('error');
+    expect(fixture.nativeElement.textContent).toContain('marketplace could not be loaded');
     expect(fixture.nativeElement.textContent).toContain('Demo');
     expect(fixture.nativeElement.textContent).toContain('main.lua:1: boom');
     expect(fixture.nativeElement.textContent).toContain('hello');
