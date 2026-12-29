@@ -1681,10 +1681,11 @@ esp_err_t start_rest_server(void * pvParameters)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.stack_size = 8192;
+    // Reserve room for Lua's bounded recursive parser on configured builds.
+    config.stack_size = sizeof(CONFIG_FORGE_PLUGIN_TOKEN) > 32 ? 24576 : 8192;
     // Leave descriptors available for DNS, Stratum and outbound services.
     config.max_open_sockets = 8;
-    config.max_uri_handlers = 30;
+    config.max_uri_handlers = 34;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;
     config.keep_alive_idle = 30;
@@ -1694,6 +1695,10 @@ esp_err_t start_rest_server(void * pvParameters)
 
     ESP_LOGI(TAG, "Starting HTTP Server");
     REST_CHECK(httpd_start(&server, &config) == ESP_OK, "Start server failed", err_start);
+
+    if (plugin_register(server) != ESP_OK) {
+        ESP_LOGW(TAG, "Could not register all plugin routes");
+    }
 
     httpd_uri_t recovery_explicit_get_uri = {
         .uri = "/recovery", .method = HTTP_GET, .handler = rest_recovery_handler, .user_ctx = rest_context};

@@ -1,5 +1,12 @@
 menu "BitForge Configuration"
 
+    config FORGE_PLUGIN_TOKEN
+        string "Plugin management token (32-64 characters)"
+        default ""
+        help
+            Use a unique random token for local development. Empty disables
+            access. Embedded in the firmware; do not distribute keyed builds.
+
     menu "GPIO Pin Configuration"
 
         config GPIO_BUTTON_BOOT

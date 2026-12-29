@@ -12,6 +12,7 @@ SRCS
     "work_queue.c"
     "./NvsManager/src/nvs_device.c"
     "./http_server/http_server.c"
+    "./http_server/plugin_api.c"
     "./http_server/handler_ota_github.c"
     "./self_test/self_test.c"
     "./tasks/stratum_task.c"
@@ -59,6 +60,8 @@ PRIV_REQUIRES
     "esp_timer"
     "esp_wifi"
     "nvs_flash"
+    "esp_partition"
+    "spi_flash"
     "spiffs"
     "vfs"
     "esp_driver_i2c"
@@ -70,6 +73,10 @@ EMBED_FILES
     "http_server/recovery_page.html"
     "http_server/ap_page.html"
 )
+
+# The Lua heap budget doesn't bound recursive descent on the HTTP task stack.
+idf_component_get_property(lua_lib espressif__lua COMPONENT_LIB)
+target_compile_definitions(${lua_lib} PRIVATE LUAI_MAXCCALLS=16)
 
 set(WEB_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/http_server/forge-os")
 
