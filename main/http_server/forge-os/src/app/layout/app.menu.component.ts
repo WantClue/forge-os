@@ -25,6 +25,7 @@ export class AppMenuComponent implements OnInit {
                     { label: 'Swarm', icon: 'pi pi-fw pi-share-alt', routerLink: ['swarm'] },
                     { label: 'Network', icon: 'pi pi-fw pi-wifi', routerLink: ['network'] },
                     { label: 'Pools', icon: 'pi pi-fw pi-server', routerLink: ['pool'] },
+                    { label: 'Plugins', icon: 'pi pi-fw pi-box', routerLink: ['plugins'] },
                     { label: 'Settings', icon: 'pi pi-fw pi-cog', routerLink: ['settings'] },
                     { label: 'Logs', icon: 'pi pi-fw pi-list', routerLink: ['logs'] },
                     { label: 'Whitepaper', icon: 'pi pi-fw pi-bitcoin', command: () => window.open('/bitcoin.pdf', '_blank') },

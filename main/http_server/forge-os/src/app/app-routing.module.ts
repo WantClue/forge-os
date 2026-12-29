@@ -7,6 +7,7 @@ import { SettingsComponent } from './components/settings/settings.component';
 import { NetworkComponent } from './components/network/network.component';
 import { SwarmComponent } from './components/swarm/swarm.component';
 import { PoolComponent } from './components/pool/pool.component';
+import { PluginsComponent } from './components/plugins/plugins.component';
 import { AppLayoutComponent } from './layout/app.layout.component';
 import { ApModeGuard } from './guards/ap-mode.guard';
 
@@ -56,6 +57,11 @@ const routes: Routes = [
         path: 'pool',
         component: PoolComponent,
         data: { title: 'Pools' }
+      },
+      {
+        path: 'plugins',
+        component: PluginsComponent,
+        data: { title: 'Plugins' }
       }
     ]
   },
