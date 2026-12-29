@@ -66,6 +66,7 @@ PRIV_REQUIRES
     "vfs"
     "esp_driver_i2c"
     "esp-tls"
+    "mbedtls"
     "tcp_transport"
     "bt"
 

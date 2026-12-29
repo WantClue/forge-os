@@ -21,12 +21,12 @@ export class PluginService {
   // Stand-in for the device in development builds
   private mock: IPlugin[] = [
     {
-      id: 'block-party', enabled: true, running: true, state: 'running', memory: 21504, error: '', log: ['Block found! Number 1 on this miner'],
+      id: 'block-party', enabled: true, verified: true, running: true, state: 'running', memory: 21504, error: '', log: ['Block found! Number 1 on this miner'],
       bytes: 320, name: 'Block Party', version: '1.0.0', author: 'WantClue',
       description: 'Blinks the status LED for an hour when this miner finds a block.', permissions: ['blocks', 'led']
     },
     {
-      id: 'share-log', enabled: true, running: false, state: 'failed', memory: 0, error: "main.lua:4: attempt to index a nil value (local 's')", log: ['Starting'],
+      id: 'share-log', enabled: true, verified: false, running: false, state: 'failed', memory: 0, error: "main.lua:4: attempt to index a nil value (local 's')", log: ['Starting'],
       bytes: 1240, name: 'Share log', version: '0.0.3', author: '', description: '', permissions: ['stats', 'storage']
     }
   ];
@@ -35,13 +35,14 @@ export class PluginService {
 
   /**
    * Loaded by the browser, not by the miner. Leaves out plugins that need a
-   * permission this version does not know: the miner would refuse them.
+   * permission this version does not know: the miner would refuse them. Also
+   * leaves out unsigned ones, which the miner would take for sideloaded.
    */
   public getCatalog(): Observable<ICatalogPlugin[]> {
     return this.httpClient.get<{ version: number, plugins: ICatalogPlugin[] }>(CATALOG_URL).pipe(
       map(index => {
         if (index.version !== 1) throw new Error('Unknown plugin index version');
-        return index.plugins.filter(plugin => plugin.permissions.every(id => describePermission(id)));
+        return index.plugins.filter(plugin => plugin.signature && plugin.permissions.every(id => describePermission(id)));
       })
     );
   }
@@ -56,14 +57,14 @@ export class PluginService {
    * this after the user agreed to the plugin's permissions: the request says so.
    */
   public install(plugin: IPluginPackage): Observable<unknown> {
-    const { id, name, version, author, description, permissions, source } = plugin;
+    const { id, name, version, author, description, permissions, source, signature } = plugin;
     const manifest = { name, version, author, description, permissions };
     if (!environment.production) {
       return this.mocked(() => this.mock.push({
-        id, enabled: false, running: false, state: 'stopped', memory: 0, error: '', log: [], bytes: new Blob([source]).size, ...manifest
+        id, enabled: false, verified: !!signature, running: false, state: 'stopped', memory: 0, error: '', log: [], bytes: new Blob([source]).size, ...manifest
       }));
     }
-    return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source }, { headers: HEADERS });
+    return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source, signature }, { headers: HEADERS });
   }
 
   public setEnabled(id: string, enabled: boolean): Observable<unknown> {

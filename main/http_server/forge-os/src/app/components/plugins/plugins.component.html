@@ -101,7 +101,8 @@
         <section class="panel installed" *ngIf="plugins.length; else noPlugins">
             <div *ngFor="let plugin of plugins; trackBy: trackById" class="installed-row">
                 <div class="installed-id">
-                    <span class="installed-name">{{plugin.name}} <span *ngIf="plugin.version" class="version num">v{{plugin.version}}</span></span>
+                    <span class="installed-name">{{plugin.name}} <span *ngIf="plugin.version" class="version num">v{{plugin.version}}</span>
+                        <span class="tag" [class.is-ok]="plugin.verified">{{plugin.verified ? 'Official' : 'Sideloaded'}}</span></span>
                     <span class="installed-state" [class.is-on]="plugin.running"
                         [class.is-bad]="plugin.state === 'failed'" [class.is-warn]="plugin.state === 'held'">{{stateText(plugin)}}</span>
                     <div *ngIf="plugin.permissions.length" class="installed-tags">

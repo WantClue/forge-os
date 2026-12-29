@@ -13,6 +13,8 @@ export interface IPlugin extends IPluginManifest {
   id: string;
   /** Stored setting, see `state` for what the plugin is doing */
   enabled: boolean;
+  /** The miner checked the signature of the official repository. False if sideloaded. */
+  verified: boolean;
   running: boolean;
   /**
    * `finished`: ran, but registered nothing to do later.
@@ -34,10 +36,13 @@ export interface IPluginPackage extends IPluginManifest {
   id: string;
   /** Lua source */
   source: string;
+  /** Only official plugins have one. The miner refuses the plugin if it is wrong. */
+  signature?: string;
 }
 
 /** A plugin offered in the marketplace. */
 export interface ICatalogPlugin extends IPluginPackage {
   categories: string[];
   features: string[];
+  signature: string;
 }

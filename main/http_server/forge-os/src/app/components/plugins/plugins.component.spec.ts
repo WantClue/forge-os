@@ -23,7 +23,7 @@ describe('PluginsComponent', () => {
       ['getCatalog', 'list', 'install', 'setEnabled', 'remove']);
     service.getCatalog.and.returnValue(of([]));
     service.list.and.returnValue(of([{
-      id: 'demo', enabled: true, running: false, state: 'failed', memory: 0, error: 'main.lua:1: boom', log: ['hello'], bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
+      id: 'demo', enabled: true, verified: false, running: false, state: 'failed', memory: 0, error: 'main.lua:1: boom', log: ['hello'], bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
     }]));
     service.install.and.returnValue(of({}));
 
@@ -46,6 +46,7 @@ describe('PluginsComponent', () => {
     expect(component.catalogState).toBe('error');
     expect(fixture.nativeElement.textContent).toContain('marketplace could not be loaded');
     expect(fixture.nativeElement.textContent).toContain('Demo');
+    expect(fixture.nativeElement.textContent).toContain('Sideloaded');
     expect(fixture.nativeElement.textContent).toContain('main.lua:1: boom');
     expect(fixture.nativeElement.textContent).toContain('hello');
   });

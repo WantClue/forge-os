@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include "plugin_record.h"
 #include "plugin_runtime.h"
+#include "plugin_signature.h"
 #ifdef ESP_PLATFORM
 #include "http_server.h"
 #include "nvs.h"
@@ -100,6 +101,7 @@ static esp_err_t load_record(nvs_handle_t handle, const char *key, plugin_record
         memmove(record->source, (char *)record + V1_HEADER, *source_len);
         memset(&record->manifest, 0, sizeof(record->manifest));
         strcpy(record->manifest.name, record->id);
+        record->verified = 0;
         record->version = RECORD_VERSION;
         return ESP_OK;
     }
@@ -155,6 +157,7 @@ static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_reco
         if (!item || !cJSON_AddItemToArray(list, item) ||
             !cJSON_AddStringToObject(item, "id", record->id) ||
             !cJSON_AddBoolToObject(item, "enabled", record->enabled) ||
+            !cJSON_AddBoolToObject(item, "verified", record->verified == 1) ||
             !cJSON_AddNumberToObject(item, "bytes", source_len) ||
             !cJSON_AddStringToObject(item, "name", m->name) ||
             !cJSON_AddStringToObject(item, "version", m->version) ||
@@ -272,18 +275,36 @@ static bool nesting_ok(const char *json, size_t len)
     return true;
 }
 
-// {"manifest": {...}, "approved": [...], "source": "..."}
+// Without a signature the plugin counts as sideloaded. A wrong one is refused.
+static const char *check_signature(const cJSON *package, plugin_record_t *record, size_t source_len)
+{
+    const cJSON *signature = cJSON_GetObjectItemCaseSensitive(package, "signature");
+    if (!signature) return NULL;
+    uint8_t bytes[PLUGIN_SIGNATURE_BYTES];
+    if (!cJSON_IsString(signature) || !plugin_parse_signature(signature->valuestring, bytes)) return "invalid signature";
+    const cJSON *manifest = cJSON_GetObjectItemCaseSensitive(package, "manifest");
+    size_t len = 0;
+    char *text = plugin_signed_text(record, cJSON_GetObjectItemCaseSensitive(manifest, "permissions"), source_len, &len);
+    if (!text) return "out of memory";
+    record->verified = plugin_verify(text, len, bytes);
+    free(text);
+    return record->verified ? NULL : "invalid signature";
+}
+
+// {"manifest": {...}, "approved": [...], "source": "...", "signature": "..."}
 // "approved" has to repeat the manifest's permissions, with any hosts in the
 // same order. A client must only send it after the user agreed to that list.
-// Returns NULL, or the reason the package was refused.
-static const char *parse_package(const cJSON *package, bool need_approval, plugin_record_t *record, size_t *source_len)
+// Without an id the package is only checked, which needs neither "approved"
+// nor "signature". Returns NULL, or the reason the package was refused.
+static const char *parse_package(const cJSON *package, const char *id, plugin_record_t *record, size_t *source_len)
 {
     memset(record, 0, sizeof(*record));
     record->version = RECORD_VERSION;
     const char *problem = plugin_parse_manifest(cJSON_GetObjectItemCaseSensitive(package, "manifest"), &record->manifest);
     if (problem) return problem;
 
-    if (need_approval) {
+    if (id) {
+        strcpy(record->id, id);
         plugin_grants_t approved;
         if (!plugin_parse_grants(cJSON_GetObjectItemCaseSensitive(package, "approved"), &approved) ||
             memcmp(&approved, &record->manifest.grants, sizeof(approved))) return "permissions not approved";
@@ -296,12 +317,12 @@ static const char *parse_package(const cJSON *package, bool need_approval, plugi
     problem = plugin_runtime_check(source->valuestring, *source_len);
     if (problem) return problem;
     memcpy(record->source, source->valuestring, *source_len);
-    return NULL;
+    return id ? check_signature(package, record, *source_len) : NULL;
 }
 
 // Reads and checks the request body. On failure *result holds the outcome of
 // the error response that was sent.
-static bool receive_package(httpd_req_t *req, bool need_approval, plugin_record_t *record,
+static bool receive_package(httpd_req_t *req, const char *id, plugin_record_t *record,
                             size_t *source_len, esp_err_t *result)
 {
     if (!req->content_len) {
@@ -332,7 +353,7 @@ static bool receive_package(httpd_req_t *req, bool need_approval, plugin_record_
         *result = REJECT("400 Bad Request", "invalid JSON");
         return false;
     }
-    const char *problem = parse_package(package, need_approval, record, source_len);
+    const char *problem = parse_package(package, id, record, source_len);
     cJSON_Delete(package);
     if (problem) {
         *result = REJECT("422 Unprocessable Entity", problem);
@@ -371,12 +392,11 @@ static esp_err_t plugin_request(httpd_req_t *req)
         incoming = PLUGIN_MALLOC(sizeof(*incoming));
         if (!incoming) return REJECT("503 Service Unavailable", "out of memory");
         esp_err_t outcome = ESP_FAIL;
-        bool ok = receive_package(req, op == INSTALL, incoming, &incoming_len, &outcome);
+        bool ok = receive_package(req, op == INSTALL ? id : NULL, incoming, &incoming_len, &outcome);
         if (!ok || op == VALIDATE) {
             free(incoming);
             return ok ? respond(req, "200 OK", "{\"valid\":true}") : outcome;
         }
-        strcpy(incoming->id, id);
     } else if (req->content_len) return REJECT("400 Bad Request", "unexpected body");
 
     // Never claim flash on an unauthorized request.

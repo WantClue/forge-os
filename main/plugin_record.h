@@ -21,6 +21,7 @@ typedef struct {
     uint8_t version;
     uint8_t enabled;
     char id[ID_LIMIT + 1];
+    uint8_t verified; // 1: had a valid signature when it was installed
     plugin_manifest_t manifest; // grants hold what the user approved
     char source[SOURCE_LIMIT];
 } plugin_record_t;

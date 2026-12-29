@@ -6,7 +6,7 @@ import { PluginService } from './plugin.service';
 describe('PluginService', () => {
   let service: PluginService;
   let http: HttpTestingController;
-  const plugin = (id: string, permissions: string[]) => ({ id, permissions });
+  const plugin = (id: string, permissions: string[]) => ({ id, permissions, signature: 'ab' });
   const answer = (index: object) => http.expectOne('https://wantclue.github.io/bitplug/index.json').flush(index);
 
   beforeEach(() => {
@@ -19,6 +19,13 @@ describe('PluginService', () => {
     let ids: string[] = [];
     service.getCatalog().subscribe(catalog => ids = catalog.map(p => p.id));
     answer({ version: 1, plugins: [plugin('a', ['stats', 'net:ntfy.sh']), plugin('b', ['root'])] });
+    expect(ids).toEqual(['a']);
+  });
+
+  it('leaves out plugins without a signature', () => {
+    let ids: string[] = [];
+    service.getCatalog().subscribe(catalog => ids = catalog.map(p => p.id));
+    answer({ version: 1, plugins: [plugin('a', []), { id: 'b', permissions: [] }] });
     expect(ids).toEqual(['a']);
   });
 

@@ -61,6 +61,14 @@ static void nvs_close(int h){}
 static int nvs_get_blob(int h,const char *key,void *out,size_t *n){int i=atoi(key);if(!sizes[i])return 2;assert(*n>=sizes[i]);*n=sizes[i];memcpy(out,store[i],*n);return 0;}
 static int nvs_set_blob(int h,const char *key,const void *data,size_t n){int i=atoi(key);assert(n<=sizeof store[i]);memcpy(store[i],data,n);sizes[i]=n;return 0;}
 static int nvs_erase_key(int h,const char *key){if(h==2){data_erased++;return ESP_ERR_NVS_NOT_FOUND;}sizes[atoi(key)]=0;return 0;}
+// Signature double: accepts one text with one signature
+#define HEX "0123456789abcdef"
+#define SIGNATURE HEX HEX HEX HEX HEX HEX HEX HEX
+#define SIGNED "forge-os plugin 1\nsigned\nTest\n1.0.0\n\n\nstats,net:ntfy.sh\nreturn 1"
+static bool plugin_verify(const char *text,size_t n,const uint8_t *signature){
+    for(int i=0;i<64;i++)if(signature[i]!=(uint8_t[]){0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef}[i%8])return false;
+    return n==sizeof SIGNED-1&&!memcmp(text,SIGNED,n);
+}
 #include "plugin_api.c"
 static int call(int method,const char *uri,const char *body){
     httpd_req_t r={method,uri,strlen(body),body};status=0;response[0]=0;plugin_request(&r);return status;
@@ -90,6 +98,26 @@ static void grants(void){
     assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"permissions\":" PERMS));
     assert(strstr(response,"\"name\":\"Test\",\"version\":\"1.0.0\""));
     assert(call(HTTP_DELETE,BASE "/test","")==200);
+}
+static void signatures(void){
+    static char signed_body[2048];
+    #define WITH(perms,source,signature) (package(source,perms,perms),\
+        snprintf(signed_body,sizeof signed_body,"%.*s,\"signature\":%s}",(int)strlen(body)-1,body,signature),signed_body)
+    const char *bad[]={"null","1","\"\"","\"" SIGNATURE "0\"","\"g123456789abcdef" HEX HEX HEX HEX HEX HEX HEX "\"","\"1" SIGNATURE "\""};
+    for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)
+        assert(call(HTTP_PUT,BASE "/signed",WITH(PERMS,"return 1",bad[i]))==422 && strstr(response,"invalid signature"));
+    // It covers the id, the permissions and the source
+    assert(call(HTTP_PUT,BASE "/other",WITH(PERMS,"return 1","\"" SIGNATURE "\""))==422);
+    assert(call(HTTP_PUT,BASE "/signed",WITH("[\"stats\"]","return 1","\"" SIGNATURE "\""))==422);
+    assert(call(HTTP_PUT,BASE "/signed",WITH(PERMS,"return 2","\"" SIGNATURE "\""))==422);
+    assert(call(HTTP_PUT,BASE "/signed",WITH(PERMS,"return 1","\"" SIGNATURE "\""))==201);
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"verified\":true"));
+    assert(call(HTTP_POST,BASE "/signed/disable","")==200);
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"verified\":true"));
+    assert(call(HTTP_DELETE,BASE "/signed","")==200);
+    assert(call(HTTP_PUT,BASE "/signed",package("return 1",PERMS,PERMS))==201);
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"verified\":false"));
+    assert(call(HTTP_DELETE,BASE "/signed","")==200);
 }
 static void running(void){
     assert(call(HTTP_PUT,BASE "/a",LUA("return 1"))==201 && data_erased);
@@ -172,6 +200,7 @@ int main(void){
     assert(call(HTTP_DELETE,BASE "/test","")==404);
     assert(call(HTTP_GET,BASE,"")==200 && !strcmp(response,"[]"));
     grants();
+    signatures();
     running();
     version_1();
     static char source[BODY_LIMIT + 1];
