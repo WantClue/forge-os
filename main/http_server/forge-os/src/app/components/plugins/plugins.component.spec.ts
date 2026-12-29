@@ -14,13 +14,17 @@ describe('PluginsComponent', () => {
   let fixture: ComponentFixture<PluginsComponent>;
   let service: jasmine.SpyObj<PluginService>;
 
-  const choose = (file: File) => component.chooseFile({ target: { files: [file], value: '' } } as unknown as Event);
+  const choose = (...files: File[]) => component.chooseFiles({ target: { files, value: '' } } as unknown as Event);
+  const manifest = (changes: object) => new File([JSON.stringify({ id: 'fan', name: 'Fan', version: '1.0.0', permissions: [], ...changes })], 'plugin.json');
+  const source = new File(['return {}'], 'main.lua');
 
   beforeEach(() => {
     service = jasmine.createSpyObj<PluginService>('PluginService',
       ['getCatalog', 'list', 'install', 'setEnabled', 'remove', 'setToken', 'clearToken', 'hasToken']);
     service.getCatalog.and.returnValue(of([]));
-    service.list.and.returnValue(of([{ id: 'demo', enabled: true, running: false, bytes: 100 }]));
+    service.list.and.returnValue(of([{
+      id: 'demo', enabled: true, running: false, bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
+    }]));
     service.install.and.returnValue(of({}));
 
     TestBed.configureTestingModule({
@@ -39,7 +43,7 @@ describe('PluginsComponent', () => {
     fixture.detectChanges();
     expect(component.state).toBe('ready');
     expect(component.activeTab).toBe(1);
-    expect(fixture.nativeElement.textContent).toContain('demo');
+    expect(fixture.nativeElement.textContent).toContain('Demo');
   });
 
   it('asks for a token on 401 and forgets a rejected one', () => {
@@ -51,23 +55,33 @@ describe('PluginsComponent', () => {
     expect(service.clearToken).toHaveBeenCalled();
   });
 
-  it('derives a valid ID from the file name and uploads the file', () => {
+  it('installs a sideloaded plugin only after the permissions were confirmed', async () => {
     fixture.detectChanges();
-    const file = new File(['return {}'], 'my fan curve.lua');
-    choose(file);
-    expect(component.fileId).toBe('my-fan-curve');
-    component.sideload();
-    expect(service.install).toHaveBeenCalledOnceWith('my-fan-curve', file);
+    await choose(manifest({ permissions: ['stats', 'net:ntfy.sh'] }), source);
+    expect(component.fileError).toBe('');
+    expect(component.installModal.isVisible).toBeTrue();
+    expect(service.install).not.toHaveBeenCalled();
+
+    component.confirmInstall(component.pending!);
+    expect(service.install).toHaveBeenCalledOnceWith({
+      id: 'fan', name: 'Fan', version: '1.0.0', author: '', description: '', permissions: ['stats', 'net:ntfy.sh'], source: 'return {}'
+    });
   });
 
-  it('refuses oversized files and duplicate IDs', () => {
+  it('refuses incomplete or unsupported packages', async () => {
     fixture.detectChanges();
-    choose(new File(['x'.repeat(8193)], 'big.lua'));
-    expect(component.file).toBeNull();
-    expect(component.fileError).toContain('8193');
-
-    choose(new File(['return {}'], 'demo.lua'));
-    component.sideload();
-    expect(service.install).not.toHaveBeenCalled();
+    const refused: File[][] = [
+      [source],
+      [new File(['{'], 'plugin.json'), source],
+      [manifest({ permissions: undefined }), source],
+      [manifest({ permissions: ['root'] }), source],
+      [manifest({ id: 'demo' }), source],
+      [manifest({}), new File(['x'.repeat(8193)], 'main.lua')]
+    ];
+    for (const files of refused) {
+      await choose(...files);
+      expect(component.fileError).not.toBe('');
+      expect(component.installModal.isVisible).toBeFalse();
+    }
   });
 });

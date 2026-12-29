@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include "plugin_validate.h"
+#include "plugin_manifest.h"
 #ifdef ESP_PLATFORM
 #include "http_server.h"
 #include "nvs.h"
@@ -19,14 +20,25 @@
 #define ID_LIMIT 24
 #define SOURCE_LIMIT 8192
 
-// One blob per slot keeps the source and its desired state together.
-// HTTP handlers are serialized on the server task. No VM executes these blobs.
+// Lua source grows when it is escaped as JSON.
+#define BODY_LIMIT 24576
+
+// One blob per slot keeps the source, its manifest and its desired state
+// together. HTTP handlers are serialized on the server task. No VM executes
+// these blobs yet.
 typedef struct {
     uint8_t version;
     uint8_t enabled;
     char id[ID_LIMIT + 1];
+    plugin_manifest_t manifest; // grants hold what the user approved
     char source[SOURCE_LIMIT];
 } plugin_record_t;
+#define RECORD_VERSION 2
+#define RECORD_HEADER offsetof(plugin_record_t, source)
+_Static_assert(RECORD_HEADER == 530, "stored record layout changed");
+
+// Version 1 had the source right after the id and no manifest.
+#define V1_HEADER (offsetof(plugin_record_t, id) + ID_LIMIT + 1)
 
 typedef enum { LIST, VALIDATE, INSTALL, ENABLE, DISABLE, REMOVE } operation_t;
 
@@ -73,64 +85,207 @@ static esp_err_t respond(httpd_req_t *req, const char *status, const char *json)
     return status[0] == '2' ? err : ESP_FAIL;
 }
 
-#define REJECT(status, message) respond(req, status, "{\"error\":\"" message "\"}")
+static esp_err_t reject(httpd_req_t *req, const char *status, const char *message)
+{
+    char json[96];
+    snprintf(json, sizeof(json), "{\"error\":\"%s\"}", message);
+    return respond(req, status, json);
+}
+
+#define REJECT(status, message) reject(req, status, message)
 #define STORAGE_ERROR() REJECT("503 Service Unavailable", "plugin storage unavailable")
 
-static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record,
-                        operation_t op, const char *id, const char *source)
+// Reads one slot. Version 1 records come back converted, without permissions;
+// flash is only updated when the plugin is enabled or disabled.
+static esp_err_t load_record(nvs_handle_t handle, const char *key, plugin_record_t *record, size_t *source_len)
 {
-    char json[1024] = "[";
-    size_t pos = 1;
+    size_t size = sizeof(*record);
+    esp_err_t err = nvs_get_blob(handle, key, record, &size);
+    if (err != ESP_OK) return err;
+    if (size <= V1_HEADER || record->enabled > 1 ||
+        !valid_id(record->id, strnlen(record->id, sizeof(record->id)))) return ESP_FAIL;
+    if (record->version == 1) {
+        *source_len = size - V1_HEADER;
+        if (*source_len > SOURCE_LIMIT) return ESP_FAIL;
+        memmove(record->source, (char *)record + V1_HEADER, *source_len);
+        memset(&record->manifest, 0, sizeof(record->manifest));
+        strcpy(record->manifest.name, record->id);
+        record->version = RECORD_VERSION;
+        return ESP_OK;
+    }
+    if (record->version != RECORD_VERSION || size <= RECORD_HEADER) return ESP_FAIL;
+    *source_len = size - RECORD_HEADER;
+
+    plugin_manifest_t *m = &record->manifest;
+    m->name[sizeof(m->name) - 1] = 0;
+    m->version[sizeof(m->version) - 1] = 0;
+    m->author[sizeof(m->author) - 1] = 0;
+    m->description[sizeof(m->description) - 1] = 0;
+    for (size_t i = 0; i < PLUGIN_MAX_HOSTS; ++i) m->grants.hosts[i][PLUGIN_HOST_LIMIT] = 0;
+    return ESP_OK;
+}
+
+static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record)
+{
+    cJSON *list = cJSON_CreateArray();
+    for (int i = 0; i < SLOT_COUNT; ++i) {
+        const char key[2] = {'0' + i, 0};
+        size_t source_len = 0;
+        esp_err_t err = load_record(handle, key, record, &source_len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK) {
+            cJSON_Delete(list);
+            return STORAGE_ERROR();
+        }
+        const plugin_manifest_t *m = &record->manifest;
+        cJSON *item = cJSON_CreateObject();
+        if (!item || !cJSON_AddItemToArray(list, item) ||
+            !cJSON_AddStringToObject(item, "id", record->id) ||
+            !cJSON_AddBoolToObject(item, "enabled", record->enabled) ||
+            !cJSON_AddBoolToObject(item, "running", false) ||
+            !cJSON_AddNumberToObject(item, "bytes", source_len) ||
+            !cJSON_AddStringToObject(item, "name", m->name) ||
+            !cJSON_AddStringToObject(item, "version", m->version) ||
+            !cJSON_AddStringToObject(item, "author", m->author) ||
+            !cJSON_AddStringToObject(item, "description", m->description) ||
+            !plugin_add_grants(item, "permissions", &m->grants)) {
+            cJSON_Delete(list);
+            return REJECT("503 Service Unavailable", "out of memory");
+        }
+    }
+    char *json = cJSON_PrintUnformatted(list);
+    cJSON_Delete(list);
+    if (!json) return REJECT("503 Service Unavailable", "out of memory");
+    esp_err_t err = respond(req, "200 OK", json);
+    cJSON_free(json);
+    return err;
+}
+
+static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record,
+                        operation_t op, const char *id, const plugin_record_t *incoming, size_t incoming_len)
+{
+    if (op == LIST) return list_plugins(req, handle, record);
+
     char free_slot = 0;
     char key[2] = {0};
     for (int i = 0; i < SLOT_COUNT; ++i) {
         key[0] = '0' + i;
-        size_t size = sizeof(*record);
-        esp_err_t err = nvs_get_blob(handle, key, record, &size);
+        size_t source_len = 0;
+        esp_err_t err = load_record(handle, key, record, &source_len);
         if (err == ESP_ERR_NVS_NOT_FOUND) {
             if (!free_slot) free_slot = key[0];
             continue;
         }
-        if (err != ESP_OK || size <= offsetof(plugin_record_t, source) || record->version != 1 ||
-            record->enabled > 1 || !valid_id(record->id, strnlen(record->id, sizeof(record->id)))) {
-            return STORAGE_ERROR();
-        }
-        if (op == LIST) {
-            int n = snprintf(json + pos, sizeof(json) - pos,
-                "%s{\"id\":\"%s\",\"enabled\":%s,\"running\":false,\"bytes\":%u}",
-                pos == 1 ? "" : ",", record->id, record->enabled ? "true" : "false",
-                (unsigned)(size - offsetof(plugin_record_t, source)));
-            if (n < 0 || (size_t)n >= sizeof(json) - pos - 1) return STORAGE_ERROR();
-            pos += n;
-            continue;
-        }
+        if (err != ESP_OK) return STORAGE_ERROR();
         if (strcmp(record->id, id)) continue;
         if (op == INSTALL) return REJECT("409 Conflict", "plugin already installed");
         if (op == REMOVE) {
             err = nvs_erase_key(handle, key);
         } else if (record->enabled != (op == ENABLE)) {
             record->enabled = op == ENABLE;
-            err = nvs_set_blob(handle, key, record, size);
+            err = nvs_set_blob(handle, key, record, RECORD_HEADER + source_len);
         }
         if (err != ESP_OK || nvs_commit(handle) != ESP_OK) return STORAGE_ERROR();
         return respond(req, "200 OK", "{\"ok\":true}");
     }
-    if (op == LIST) {
-        json[pos] = ']';
-        json[pos+1] = 0;
-        return respond(req, "200 OK", json);
-    }
     if (op != INSTALL) return REJECT("404 Not Found", "plugin not found");
     if (!free_slot) return REJECT("507 Insufficient Storage", "no free slots");
     key[0] = free_slot;
-    memset(record, 0, sizeof(*record));
-    record->version = 1;
-    strcpy(record->id, id);
-    memcpy(record->source, source, req->content_len);
-    size_t size = offsetof(plugin_record_t, source) + req->content_len;
-    if (nvs_set_blob(handle, key, record, size) != ESP_OK || nvs_commit(handle) != ESP_OK)
+    if (nvs_set_blob(handle, key, incoming, RECORD_HEADER + incoming_len) != ESP_OK || nvs_commit(handle) != ESP_OK)
         return STORAGE_ERROR();
     return respond(req, "201 Created", "{\"enabled\":false,\"running\":false}");
+}
+
+// cJSON recurses once per level and would accept enough of them to overflow
+// the HTTP task stack. A package needs three.
+static bool nesting_ok(const char *json, size_t len)
+{
+    int depth = 0;
+    bool in_string = false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = json[i];
+        if (in_string) {
+            if (c == '\\') ++i;
+            else if (c == '"') in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > 4) return false;
+        } else if (c == '}' || c == ']') {
+            --depth;
+        }
+    }
+    return true;
+}
+
+// {"manifest": {...}, "approved": [...], "source": "..."}
+// "approved" has to repeat the manifest's permissions, with any hosts in the
+// same order. A client must only send it after the user agreed to that list.
+// Returns NULL, or the reason the package was refused.
+static const char *parse_package(const cJSON *package, bool need_approval, plugin_record_t *record, size_t *source_len)
+{
+    memset(record, 0, sizeof(*record));
+    record->version = RECORD_VERSION;
+    const char *problem = plugin_parse_manifest(cJSON_GetObjectItemCaseSensitive(package, "manifest"), &record->manifest);
+    if (problem) return problem;
+
+    if (need_approval) {
+        plugin_grants_t approved;
+        if (!plugin_parse_grants(cJSON_GetObjectItemCaseSensitive(package, "approved"), &approved) ||
+            memcmp(&approved, &record->manifest.grants, sizeof(approved))) return "permissions not approved";
+    }
+
+    const cJSON *source = cJSON_GetObjectItemCaseSensitive(package, "source");
+    if (!cJSON_IsString(source) || !source->valuestring[0]) return "empty source";
+    *source_len = strlen(source->valuestring);
+    if (*source_len > SOURCE_LIMIT) return "source exceeds 8192 bytes";
+    int result = plugin_validate(source->valuestring, *source_len);
+    if (result == LUA_ERRMEM) return "parser memory limit";
+    if (result != LUA_OK) return "invalid Lua source";
+    memcpy(record->source, source->valuestring, *source_len);
+    return NULL;
+}
+
+// Reads and checks the request body. On failure *result holds the outcome of
+// the error response that was sent.
+static bool receive_package(httpd_req_t *req, bool need_approval, plugin_record_t *record,
+                            size_t *source_len, esp_err_t *result)
+{
+    if (!req->content_len) {
+        *result = REJECT("400 Bad Request", "empty body");
+        return false;
+    }
+    if (req->content_len > BODY_LIMIT) {
+        *result = REJECT("413 Payload Too Large", "package exceeds 24576 bytes");
+        return false;
+    }
+    char *body = malloc(req->content_len);
+    if (!body) {
+        *result = REJECT("503 Service Unavailable", "out of memory");
+        return false;
+    }
+    for (size_t offset = 0; offset < req->content_len;) {
+        int n = httpd_req_recv(req, body + offset, req->content_len - offset);
+        if (n <= 0) {
+            free(body);
+            *result = REJECT("400 Bad Request", "incomplete upload");
+            return false;
+        }
+        offset += n;
+    }
+    cJSON *package = nesting_ok(body, req->content_len) ? cJSON_ParseWithLength(body, req->content_len) : NULL;
+    free(body);
+    if (!package) {
+        *result = REJECT("400 Bad Request", "invalid JSON");
+        return false;
+    }
+    const char *problem = parse_package(package, need_approval, record, source_len);
+    cJSON_Delete(package);
+    if (problem) {
+        *result = REJECT("422 Unprocessable Entity", problem);
+        return false;
+    }
+    return true;
 }
 
 static esp_err_t plugin_request(httpd_req_t *req)
@@ -150,27 +305,18 @@ static esp_err_t plugin_request(httpd_req_t *req)
     operation_t op;
     char id[ID_LIMIT + 1] = {0};
     if (!parse_route(req, &op, id)) return REJECT("400 Bad Request", "invalid plugin path");
-    char *source = NULL;
+    plugin_record_t *incoming = NULL;
+    size_t incoming_len = 0;
     if (op == INSTALL || op == VALIDATE) {
-        if (!req->content_len) return REJECT("400 Bad Request", "empty source");
-        if (req->content_len > SOURCE_LIMIT) return REJECT("413 Payload Too Large", "source exceeds 8192 bytes");
-        source = malloc(req->content_len);
-        if (!source) return REJECT("503 Service Unavailable", "out of memory");
-        for (size_t offset = 0; offset < req->content_len;) {
-            int n = httpd_req_recv(req, source + offset, req->content_len - offset);
-            if (n <= 0) {
-                free(source);
-                return REJECT("400 Bad Request", "incomplete upload");
-            }
-            offset += n;
+        incoming = malloc(sizeof(*incoming));
+        if (!incoming) return REJECT("503 Service Unavailable", "out of memory");
+        esp_err_t outcome = ESP_FAIL;
+        bool ok = receive_package(req, op == INSTALL, incoming, &incoming_len, &outcome);
+        if (!ok || op == VALIDATE) {
+            free(incoming);
+            return ok ? respond(req, "200 OK", "{\"valid\":true}") : outcome;
         }
-        int result = plugin_validate(source, req->content_len);
-        if (op == VALIDATE || result != LUA_OK) {
-            free(source);
-            if (result == LUA_ERRMEM) return REJECT("422 Unprocessable Entity", "parser memory limit");
-            if (result != LUA_OK) return REJECT("422 Unprocessable Entity", "invalid Lua source");
-            return respond(req, "200 OK", "{\"valid\":true}");
-        }
+        strcpy(incoming->id, id);
     } else if (req->content_len) return REJECT("400 Bad Request", "unexpected body");
 
     // HTTP handlers run serially. Never block miner startup or claim flash
@@ -182,20 +328,20 @@ static esp_err_t plugin_request(httpd_req_t *req)
         storage_status = plugin_storage_init();
     }
     if (storage_status != ESP_OK) {
-        free(source);
+        free(incoming);
         return STORAGE_ERROR();
     }
     plugin_record_t *record = malloc(sizeof(*record));
     nvs_handle_t handle;
     esp_err_t result;
     if (record && nvs_open_from_partition(PLUGIN_PARTITION, "lua", NVS_READWRITE, &handle) == ESP_OK) {
-        result = manage(req, handle, record, op, id, source);
+        result = manage(req, handle, record, op, id, incoming, incoming_len);
         nvs_close(handle);
     } else {
         result = STORAGE_ERROR();
     }
     free(record);
-    free(source);
+    free(incoming);
     return result;
 }
 

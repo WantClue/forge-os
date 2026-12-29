@@ -1,7 +1,7 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 import { defer, delay, Observable, of } from 'rxjs';
-import { ICatalogPlugin, IPlugin } from 'src/models/IPlugin';
+import { ICatalogPlugin, IPlugin, IPluginPackage } from 'src/models/IPlugin';
 
 import { environment } from '../../environments/environment';
 import { SAMPLE_CATALOG } from './plugin-catalog.sample';
@@ -9,7 +9,7 @@ import { SAMPLE_CATALOG } from './plugin-catalog.sample';
 const TOKEN_KEY = 'PLUGIN_TOKEN';
 const ROOT = '/api/plugins';
 
-/** Client for the plugin management API, see docs/plugin-api.md. */
+/** Client for the plugin management API, see main/http_server/plugin_api.c. */
 @Injectable({
   providedIn: 'root'
 })
@@ -17,8 +17,14 @@ export class PluginService {
 
   // Stand-in for the device in development builds
   private mock: IPlugin[] = [
-    { id: 'ntfy', enabled: true, running: false, bytes: 3174 },
-    { id: 'my-fan-curve', enabled: false, running: false, bytes: 1240 }
+    {
+      id: 'ntfy', enabled: true, running: false, bytes: 3174, name: 'ntfy Alerts', version: '1.2.0', author: 'WantClue',
+      description: 'Push notification to your phone when hashrate drops or the ASIC runs hot.', permissions: ['stats', 'net:ntfy.sh']
+    },
+    {
+      id: 'my-fan-curve', enabled: false, running: false, bytes: 1240, name: 'My fan curve', version: '0.0.3', author: '',
+      description: '', permissions: ['stats', 'fan']
+    }
   ];
 
   constructor(private httpClient: HttpClient) { }
@@ -46,12 +52,17 @@ export class PluginService {
     return this.httpClient.get<IPlugin[]>(ROOT, { headers: this.headers() });
   }
 
-  /** The device checks the syntax and stores the plugin disabled. */
-  public install(id: string, source: Blob): Observable<unknown> {
+  /**
+   * The device checks the package and stores the plugin disabled. Only call
+   * this after the user agreed to the plugin's permissions: the request says so.
+   */
+  public install(plugin: IPluginPackage): Observable<unknown> {
+    const { id, name, version, author, description, permissions, source } = plugin;
+    const manifest = { name, version, author, description, permissions };
     if (!environment.production) {
-      return this.mocked(() => this.mock.push({ id, enabled: false, running: false, bytes: source.size }));
+      return this.mocked(() => this.mock.push({ id, enabled: false, running: false, bytes: new Blob([source]).size, ...manifest }));
     }
-    return this.httpClient.put(`${ROOT}/${id}`, source, { headers: this.headers() });
+    return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source }, { headers: this.headers() });
   }
 
   public setEnabled(id: string, enabled: boolean): Observable<unknown> {

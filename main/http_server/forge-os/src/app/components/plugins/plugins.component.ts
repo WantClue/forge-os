@@ -3,13 +3,14 @@ import { Component, OnInit, ViewChild } from '@angular/core';
 import { ToastrService } from 'ngx-toastr';
 import { finalize, Observable } from 'rxjs';
 import { PluginService } from 'src/app/services/plugin.service';
-import { ICatalogPlugin, IPlugin, PluginRisk } from 'src/models/IPlugin';
+import { describePermission, IPluginPermission } from 'src/app/utils/plugin-permissions';
+import { ICatalogPlugin, IPlugin, IPluginManifest, IPluginPackage } from 'src/models/IPlugin';
 import { ModalComponent } from '../modal/modal.component';
 
 // Limits of main/http_server/plugin_api.c
 const MAX_SLOTS = 8;
 const MAX_SOURCE_BYTES = 8192;
-const MAX_ID_LENGTH = 24;
+const MAX_MANIFEST_BYTES = 4096;
 
 type PageState = 'loading' | 'ready' | 'locked' | 'error';
 
@@ -26,7 +27,6 @@ export class PluginsComponent implements OnInit {
 
   public readonly maxSlots = MAX_SLOTS;
   public readonly maxSourceBytes = MAX_SOURCE_BYTES;
-  public readonly maxIdLength = MAX_ID_LENGTH;
 
   public readonly filters = [
     { id: 'all', label: 'All' },
@@ -36,7 +36,7 @@ export class PluginsComponent implements OnInit {
     { id: 'tuning', label: 'Tuning' }
   ];
 
-  public readonly risks: Record<PluginRisk, { label: string, class: string }> = {
+  public readonly risks: Record<IPluginPermission['risk'], { label: string, class: string }> = {
     low: { label: 'Low', class: '' },
     network: { label: 'Network', class: 'is-warn' },
     high: { label: 'High', class: 'is-bad' }
@@ -54,12 +54,13 @@ export class PluginsComponent implements OnInit {
   public filter = 'all';
   public search = '';
 
+  /** Plugin shown in the install dialog */
+  public pending: IPluginPackage | null = null;
+  public pendingReviewed = false;
   public riskAccepted = false;
-  public removeId = '';
+  public removing: IPlugin | null = null;
   public busy = false;
 
-  public file: File | null = null;
-  public fileId = '';
   public fileError = '';
 
   constructor(
@@ -108,7 +109,7 @@ export class PluginsComponent implements OnInit {
     return this.catalog.filter(plugin => {
       if (query && !`${plugin.name} ${plugin.description}`.toLowerCase().includes(query)) return false;
       if (this.filter === 'all') return true;
-      if (this.filter === 'no-network') return !plugin.permissions.some(p => p.risk === 'network');
+      if (this.filter === 'no-network') return !plugin.permissions.some(p => p.startsWith('net:'));
       return plugin.categories.includes(this.filter);
     });
   }
@@ -117,21 +118,24 @@ export class PluginsComponent implements OnInit {
     return this.plugins.find(plugin => plugin.id === id);
   }
 
-  public displayName(id: string): string {
-    return this.catalog.find(plugin => plugin.id === id)?.name ?? id;
+  /** A permission this page does not know counts as high risk. */
+  public permission(id: string): IPluginPermission {
+    return describePermission(id) ?? { label: id, short: id, risk: 'high' };
   }
 
-  public isHighRisk(plugin: ICatalogPlugin): boolean {
-    return plugin.permissions.some(p => p.risk === 'high');
+  public isHighRisk(plugin: IPluginManifest): boolean {
+    return plugin.permissions.some(id => this.permission(id).risk === 'high');
   }
 
-  public askInstall(): void {
+  public askInstall(plugin: IPluginPackage, reviewed: boolean): void {
+    this.pending = plugin;
+    this.pendingReviewed = reviewed;
     this.riskAccepted = false;
     this.installModal.isVisible = true;
   }
 
-  public confirmInstall(plugin: ICatalogPlugin): void {
-    this.run(this.pluginService.install(plugin.id, new Blob([plugin.source])), `${plugin.name} is installed and disabled.`,
+  public confirmInstall(plugin: IPluginPackage): void {
+    this.run(this.pluginService.install(plugin), `${plugin.name} is installed and disabled.`,
       () => this.installModal.isVisible = false);
   }
 
@@ -152,49 +156,69 @@ export class PluginsComponent implements OnInit {
 
   public setEnabled(plugin: IPlugin, enabled: boolean): void {
     this.run(this.pluginService.setEnabled(plugin.id, enabled),
-      `${this.displayName(plugin.id)} is ${enabled ? 'enabled' : 'disabled'}.`);
+      `${plugin.name} is ${enabled ? 'enabled' : 'disabled'}.`);
   }
 
-  public askRemove(id: string): void {
-    this.removeId = id;
+  public askRemove(plugin: IPlugin): void {
+    this.removing = plugin;
     this.removeModal.isVisible = true;
   }
 
-  public confirmRemove(): void {
-    this.run(this.pluginService.remove(this.removeId), `${this.displayName(this.removeId)} is uninstalled.`,
+  public confirmRemove(plugin: IPlugin): void {
+    this.run(this.pluginService.remove(plugin.id), `${plugin.name} is uninstalled.`,
       () => this.removeModal.isVisible = false);
   }
 
   // ---------- Sideload ----------
 
-  public chooseFile(event: Event): void {
+  public async chooseFiles(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = ''; // so choosing the same file again fires a change event
-    if (!file) return;
+    const files = Array.from(input.files ?? []);
+    input.value = ''; // so choosing the same files again fires a change event
+    if (!files.length) return;
 
-    this.file = null;
     this.fileError = '';
-    if (!file.size) {
-      this.fileError = `${file.name} is empty.`;
-    } else if (file.size > MAX_SOURCE_BYTES) {
-      this.fileError = `${file.name} is ${file.size} bytes. The limit is ${MAX_SOURCE_BYTES} bytes.`;
-    } else {
-      this.file = file;
-      this.fileId = file.name.replace(/\.lua$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, MAX_ID_LENGTH);
+    try {
+      this.askInstall(await this.readPackage(files), false);
+    } catch (error) {
+      this.fileError = (error as Error).message;
     }
   }
 
-  get fileIdError(): string {
-    if (!/^[a-zA-Z0-9_-]{1,24}$/.test(this.fileId)) return 'Use 1 to 24 letters, digits, - or _.';
-    if (this.installed(this.fileId)) return 'A plugin with this ID is installed. Uninstall it first to replace it.';
-    return '';
-  }
+  /** Throws an error with a message for the user. The device checks everything again. */
+  private async readPackage(files: File[]): Promise<IPluginPackage> {
+    const manifestFile = files.find(file => /\.json$/i.test(file.name));
+    const sourceFile = files.find(file => /\.lua$/i.test(file.name));
+    if (files.length !== 2 || !manifestFile || !sourceFile) {
+      throw new Error('Choose two files together: plugin.json and main.lua.');
+    }
+    if (manifestFile.size > MAX_MANIFEST_BYTES) throw new Error(`${manifestFile.name} is too large.`);
+    if (!sourceFile.size) throw new Error(`${sourceFile.name} is empty.`);
+    if (sourceFile.size > MAX_SOURCE_BYTES) {
+      throw new Error(`${sourceFile.name} is ${sourceFile.size} bytes. The limit is ${MAX_SOURCE_BYTES} bytes.`);
+    }
 
-  public sideload(): void {
-    if (!this.file || this.fileIdError) return;
-    this.run(this.pluginService.install(this.fileId, this.file), `${this.fileId} is installed and disabled.`,
-      () => this.file = null);
+    let manifest: any;
+    try {
+      manifest = JSON.parse(await manifestFile.text());
+    } catch {
+      throw new Error(`${manifestFile.name} is not valid JSON.`);
+    }
+    const { id, name, version, author = '', description = '', permissions } = manifest ?? {};
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,24}$/.test(id)) {
+      throw new Error('"id" in plugin.json must be 1 to 24 letters, digits, - or _.');
+    }
+    if (![name, version, author, description].every(value => typeof value === 'string') || !name || !version) {
+      throw new Error('plugin.json needs a "name" and a "version".');
+    }
+    if (!Array.isArray(permissions) || !permissions.every(value => typeof value === 'string')) {
+      throw new Error('plugin.json needs a "permissions" list. Use [] if the plugin needs none.');
+    }
+    const unknown = permissions.find(value => !describePermission(value));
+    if (unknown !== undefined) throw new Error(`This ForgeOS version does not know the permission "${unknown}".`);
+    if (this.installed(id)) throw new Error(`"${id}" is already installed. Uninstall it first to replace it.`);
+
+    return { id, name, version, author, description, permissions, source: await sourceFile.text() };
   }
 
   private run(request: Observable<unknown>, message: string, done?: () => void): void {

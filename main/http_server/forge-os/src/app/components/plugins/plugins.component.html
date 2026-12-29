@@ -56,7 +56,7 @@
                         <span class="author">by {{plugin.author}}</span>
                         <p>{{plugin.description}}</p>
                         <div class="market-tags">
-                            <span *ngFor="let permission of plugin.permissions" class="tag" [ngClass]="risks[permission.risk].class">{{permission.short}}</span>
+                            <span *ngFor="let id of plugin.permissions" class="tag" [ngClass]="risks[permission(id).risk].class">{{permission(id).short}}</span>
                         </div>
                         <footer>
                             <span *ngIf="installed(plugin.id) as entry; else available" class="tag" [class.is-ok]="entry.enabled">
@@ -92,10 +92,10 @@
                         <ng-container *ngIf="installed(plugin.id) as entry; else install">
                             <button pButton type="button" [class.p-button-secondary]="entry.enabled" [disabled]="busy"
                                 [label]="entry.enabled ? 'Disable' : 'Enable'" (click)="setEnabled(entry, !entry.enabled)"></button>
-                            <button pButton type="button" class="p-button-danger" label="Uninstall" [disabled]="busy" (click)="askRemove(plugin.id)"></button>
+                            <button pButton type="button" class="p-button-danger" label="Uninstall" [disabled]="busy" (click)="askRemove(entry)"></button>
                         </ng-container>
                         <ng-template #install>
-                            <button pButton type="button" label="Install" [disabled]="busy || plugins.length >= maxSlots" (click)="askInstall()"></button>
+                            <button pButton type="button" label="Install" [disabled]="busy || plugins.length >= maxSlots" (click)="askInstall(plugin, true)"></button>
                             <span *ngIf="plugins.length >= maxSlots" class="author">All {{maxSlots}} slots are in use. Uninstall a plugin first.</span>
                         </ng-template>
                     </div>
@@ -108,8 +108,12 @@
         <section class="panel installed" *ngIf="plugins.length; else noPlugins">
             <div *ngFor="let plugin of plugins" class="installed-row">
                 <div class="installed-id">
-                    <span class="installed-name">{{displayName(plugin.id)}}</span>
+                    <span class="installed-name">{{plugin.name}} <span *ngIf="plugin.version" class="version num">v{{plugin.version}}</span></span>
                     <span class="installed-state" [class.is-on]="plugin.running">{{stateText(plugin)}}</span>
+                    <div *ngIf="plugin.permissions.length" class="installed-tags">
+                        <span *ngFor="let id of plugin.permissions" class="tag" [ngClass]="risks[permission(id).risk].class"
+                            [title]="permission(id).label">{{permission(id).short}}</span>
+                    </div>
                 </div>
                 <div class="installed-size">
                     Size
@@ -117,9 +121,9 @@
                     <span class="num">{{plugin.bytes / 1024 | number: '1.1-1'}} of {{maxSourceBytes / 1024}} KB</span>
                 </div>
                 <button pButton type="button" class="p-button-danger p-button-sm p-button-text" icon="pi pi-trash" label="Uninstall"
-                    [attr.aria-label]="'Uninstall ' + displayName(plugin.id)" [disabled]="busy" (click)="askRemove(plugin.id)"></button>
+                    [attr.aria-label]="'Uninstall ' + plugin.name" [disabled]="busy" (click)="askRemove(plugin)"></button>
                 <button type="button" role="switch" class="switch" [attr.aria-checked]="plugin.enabled"
-                    [attr.aria-label]="'Enable ' + displayName(plugin.id)" [disabled]="busy" (click)="setEnabled(plugin, !plugin.enabled)"><span></span></button>
+                    [attr.aria-label]="'Enable ' + plugin.name" [disabled]="busy" (click)="setEnabled(plugin, !plugin.enabled)"><span></span></button>
             </div>
         </section>
         <ng-template #noPlugins><p class="muted">No plugins installed yet.</p></ng-template>
@@ -127,37 +131,30 @@
         <section class="sideload">
             <div class="sideload-text">
                 <h2>Sideload a plugin</h2>
-                <p>Upload one Lua file (max {{maxSourceBytes / 1024}} KB). The miner checks its syntax, but nobody has reviewed it.</p>
+                <p>Choose plugin.json and main.lua together (source up to {{maxSourceBytes / 1024}} KB). Nobody has reviewed sideloaded plugins.</p>
             </div>
-            <input #fileInput type="file" accept=".lua" hidden (change)="chooseFile($event)" />
-            <button pButton type="button" class="p-button-secondary" label="Choose file" [disabled]="busy" (click)="fileInput.click()"></button>
-
+            <input #fileInput type="file" accept=".json,.lua" multiple hidden (change)="chooseFiles($event)" />
+            <button pButton type="button" class="p-button-secondary" label="Choose files" [disabled]="busy || plugins.length >= maxSlots" (click)="fileInput.click()"></button>
+            <small *ngIf="plugins.length >= maxSlots" class="p-error sideload-wide">All {{maxSlots}} slots are in use. Uninstall a plugin first.</small>
             <small *ngIf="fileError" class="p-error sideload-wide" role="alert">{{fileError}}</small>
-            <form *ngIf="file" class="sideload-wide" (ngSubmit)="sideload()">
-                <label for="plugin-id">Plugin ID for {{file.name}}</label>
-                <p-inputGroup>
-                    <input pInputText id="plugin-id" name="fileId" type="text" autocomplete="off" [maxlength]="maxIdLength" [(ngModel)]="fileId" />
-                    <button pButton type="submit" label="Install" [disabled]="busy || !!fileIdError || plugins.length >= maxSlots"></button>
-                </p-inputGroup>
-                <small *ngIf="fileIdError" class="p-error">{{fileIdError}}</small>
-                <small *ngIf="plugins.length >= maxSlots" class="p-error">All {{maxSlots}} slots are in use. Uninstall a plugin first.</small>
-            </form>
         </section>
     </p-tabPanel>
 </p-tabView>
 
 <ng-template #permissionList let-plugin>
     <ul class="permissions">
-        <li *ngFor="let permission of plugin.permissions">
-            <span>{{permission.label}}</span>
-            <span class="tag" [ngClass]="risks[$any(permission).risk].class">{{risks[$any(permission).risk].label}}</span>
+        <li *ngFor="let id of plugin.permissions">
+            <span>{{permission(id).label}}</span>
+            <span class="tag" [ngClass]="risks[permission(id).risk].class">{{risks[permission(id).risk].label}}</span>
         </li>
+        <li *ngIf="!plugin.permissions.length">No special permissions</li>
     </ul>
 </ng-template>
 
-<app-modal #installModal [headline]="'Install ' + (selected?.name ?? '') + '?'">
-    <ng-container *ngIf="selected as plugin">
-        <p class="muted dialog-text">It is saved on the miner and stays disabled until you enable it.</p>
+<app-modal #installModal [headline]="'Install ' + (pending?.name ?? '') + '?'">
+    <ng-container *ngIf="pending as plugin">
+        <p *ngIf="!pendingReviewed" class="dialog-text dialog-warning">Nobody has reviewed this plugin. Only install it if you trust where it came from.</p>
+        <p class="muted dialog-text">Installing approves these permissions. The plugin stays disabled until you enable it.</p>
         <ng-container *ngTemplateOutlet="permissionList; context: { $implicit: plugin }"></ng-container>
         <div *ngIf="isHighRisk(plugin)" class="field-checkbox">
             <p-checkbox inputId="accept-risk" [binary]="true" [(ngModel)]="riskAccepted"></p-checkbox>
@@ -170,10 +167,12 @@
     </ng-container>
 </app-modal>
 
-<app-modal #removeModal [headline]="'Uninstall ' + displayName(removeId) + '?'">
-    <p class="muted dialog-text">This deletes the plugin from the miner. To use it again you have to install it again.</p>
-    <div class="dialog-actions">
-        <button pButton type="button" class="p-button-secondary" label="Cancel" (click)="removeModal.isVisible = false"></button>
-        <button pButton type="button" class="p-button-danger" label="Uninstall" [disabled]="busy" (click)="confirmRemove()"></button>
-    </div>
+<app-modal #removeModal [headline]="'Uninstall ' + (removing?.name ?? '') + '?'">
+    <ng-container *ngIf="removing as plugin">
+        <p class="muted dialog-text">This deletes the plugin and its approved permissions from the miner.</p>
+        <div class="dialog-actions">
+            <button pButton type="button" class="p-button-secondary" label="Cancel" (click)="removeModal.isVisible = false"></button>
+            <button pButton type="button" class="p-button-danger" label="Uninstall" [disabled]="busy" (click)="confirmRemove(plugin)"></button>
+        </div>
+    </ng-container>
 </app-modal>

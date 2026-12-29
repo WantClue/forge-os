@@ -15,7 +15,7 @@ enum { HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE };
 typedef struct {int method; const char *uri; size_t content_len; const char *data;} httpd_req_t;
 typedef struct {const char *uri; int method; int (*handler)(httpd_req_t *);} httpd_uri_t;
 static int status;
-static char response[2048];
+static char response[8192];
 static const char *token = "";
 static int registered;
 static bool denied;
@@ -44,27 +44,69 @@ static int call(int method,const char *uri,const char *body){
     httpd_req_t r={method,uri,strlen(body),body};status=0;response[0]=0;plugin_request(&r);return status;
 }
 #define BASE "/api/plugins"
+#define PERMS "[\"stats\",\"net:ntfy.sh\"]"
+static char body[32768];
+// source is inserted as is, so it must already be escaped for JSON
+static const char *package(const char *source,const char *perms,const char *approved){
+    snprintf(body,sizeof body,"{\"manifest\":{\"name\":\"Test\",\"version\":\"1.0.0\",\"permissions\":%s},"
+        "\"approved\":%s,\"source\":\"%s\"}",perms,approved,source);
+    return body;
+}
+#define LUA(source) package(source,"[]","[]")
+static void grants(void){
+    const char *bad[]={"null","{}","[1]","[\"root\"]","[\"stats\",\"stats\"]","[\"net:\"]","[\"net:localhost\"]",
+        "[\"net:10.0.0.1\"]","[\"net:NTFY.sh\"]","[\"net:a..sh\"]","[\"net:-a.sh\"]","[\"net:a-.sh\"]","[\"net:ntfy.sh/x\"]",
+        "[\"net:ntfy.sh:80\"]","[\"net:a@ntfy.sh\"]","[\"net:ntfy.sh.\"]","[\"net:ntfy.sh\",\"net:ntfy.sh\"]",
+        "[\"net:a.sh\",\"net:b.sh\",\"net:c.sh\",\"net:d.sh\",\"net:e.sh\"]"};
+    for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)
+        assert(call(HTTP_PUT,BASE "/test",package("return 1",bad[i],bad[i]))==422);
+    // Everything asked for has to be approved, and nothing else
+    assert(call(HTTP_PUT,BASE "/test",package("return 1",PERMS,"[]"))==422 && strstr(response,"not approved"));
+    assert(call(HTTP_PUT,BASE "/test",package("return 1",PERMS,"null"))==422);
+    assert(call(HTTP_PUT,BASE "/test",package("return 1","[\"stats\"]",PERMS))==422);
+    assert(call(HTTP_PUT,BASE "/test",package("return 1",PERMS,PERMS))==201);
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"permissions\":" PERMS));
+    assert(strstr(response,"\"name\":\"Test\",\"version\":\"1.0.0\""));
+    assert(call(HTTP_DELETE,BASE "/test","")==200);
+}
+static void version_1(void){
+    const char old[]="\1\1old"; // version, enabled, id
+    memset(store[3],0,sizeof store[3]);
+    memcpy(store[3],old,sizeof old);
+    memcpy(store[3]+27,"return 1",8);
+    sizes[3]=27+8;
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"id\":\"old\",\"enabled\":true"));
+    assert(strstr(response,"\"bytes\":8,\"name\":\"old\"") && strstr(response,"\"permissions\":[]"));
+    assert(call(HTTP_POST,BASE "/old/disable","")==200);
+    assert(store[3][0]==2 && sizes[3]==530+8 && !memcmp(store[3]+530,"return 1",8));
+    assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"id\":\"old\",\"enabled\":false"));
+    assert(call(HTTP_DELETE,BASE "/old","")==200);
+}
 int main(void){
     assert(plugin_register(1)==0);
     assert(registered==4);
     assert(call(HTTP_GET,BASE,"")==401);
     token=CONFIG_FORGE_PLUGIN_TOKEN "x";
-    assert(call(HTTP_PUT,BASE "/test","return 1")==401);
+    assert(call(HTTP_PUT,BASE "/test",LUA("return 1"))==401);
     token=CONFIG_FORGE_PLUGIN_TOKEN;
     denied=true;
     assert(call(HTTP_GET,BASE,"")==401);
     denied=false;
     assert(init_calls==0);
     assert(call(HTTP_GET,BASE,"")==200 && !strcmp(response,"[]"));
-    assert(call(HTTP_POST,BASE "/validate","return 1")==200);
-    assert(call(HTTP_POST,BASE "/validate","\033Lua")==422);
-    assert(call(HTTP_POST,BASE "/validate","return (((((((((((((((((((((((((1)))))))))))))))))))))))))")==422);
+    assert(call(HTTP_POST,BASE "/validate",LUA("return 1"))==200);
+    assert(call(HTTP_POST,BASE "/validate",LUA("\033Lua"))==422);
+    assert(call(HTTP_POST,BASE "/validate",LUA("return (((((((((((((((((((((((((1)))))))))))))))))))))))))"))==422);
     assert(call(HTTP_PUT,BASE "/test","")==400);
+    assert(call(HTTP_PUT,BASE "/test","return 1")==400);
+    assert(call(HTTP_PUT,BASE "/test","[[[[[[[[1]]]]]]]]")==400);
+    assert(call(HTTP_PUT,BASE "/test","{}")==422);
+    assert(call(HTTP_PUT,BASE "/test",LUA(""))==422);
     assert(call(HTTP_GET,BASE,"")==200 && !strcmp(response,"[]"));
-    assert(call(HTTP_PUT,BASE "/../test","return 1")==400);
-    assert(call(HTTP_PUT,BASE "/test","local =")==422);
-    assert(call(HTTP_PUT,BASE "/test","while true do end")==201);
-    assert(call(HTTP_PUT,BASE "/test","return 1")==409);
+    assert(call(HTTP_PUT,BASE "/../test",LUA("return 1"))==400);
+    assert(call(HTTP_PUT,BASE "/test",LUA("local ="))==422);
+    assert(call(HTTP_PUT,BASE "/test",LUA("while true do end"))==201);
+    assert(call(HTTP_PUT,BASE "/test",LUA("return 1"))==409);
     assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"enabled\":false"));
     assert(call(HTTP_POST,BASE "/test/enable","")==200);
     assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"enabled\":true"));
@@ -73,21 +115,24 @@ int main(void){
     assert(call(HTTP_DELETE,BASE "/test","")==200);
     assert(call(HTTP_DELETE,BASE "/test","")==404);
     assert(call(HTTP_GET,BASE,"")==200 && !strcmp(response,"[]"));
-    char source[8194];
-    memset(source, 'x', sizeof(source));
+    grants();
+    version_1();
+    static char source[BODY_LIMIT + 1];
+    memset(source,'x',sizeof source - 1);
     source[0]=source[1]='-';
+    assert(call(HTTP_PUT,BASE "/big",LUA(source))==413);
     source[8193]=0;
-    assert(call(HTTP_PUT,BASE "/big",source)==413);
+    assert(call(HTTP_PUT,BASE "/big",LUA(source))==422);
     source[8192]=0;
     for (int i=0;i<8;i++) {
         char path[64];
         snprintf(path,sizeof(path),BASE "/slot%d",i);
-        assert(call(HTTP_PUT,path,source)==201);
+        assert(call(HTTP_PUT,path,LUA(source))==201);
     }
-    assert(call(HTTP_PUT,BASE "/extra",source)==507);
+    assert(call(HTTP_PUT,BASE "/extra",LUA(source))==507);
     assert(call(HTTP_DELETE,BASE "/slot1","")==200);
-    assert(call(HTTP_PUT,BASE "/slot7",source)==409);
-    assert(call(HTTP_PUT,BASE "/extra",source)==201);
+    assert(call(HTTP_PUT,BASE "/slot7",LUA(source))==409);
+    assert(call(HTTP_PUT,BASE "/extra",LUA(source))==201);
     assert(call(HTTP_GET,BASE,"")==200 && strstr(response,"\"bytes\":8192"));
     assert(init_calls==1);
     puts("Plugin lifecycle passed");

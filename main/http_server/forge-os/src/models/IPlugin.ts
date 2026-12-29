@@ -1,5 +1,15 @@
-/** One entry of GET /api/plugins. */
-export interface IPlugin {
+/** What a plugin says about itself, see main/plugin_manifest.h. */
+export interface IPluginManifest {
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  /** Capability IDs such as `stats` or `net:ntfy.sh` */
+  permissions: string[];
+}
+
+/** One entry of GET /api/plugins. `permissions` are the ones approved at install. */
+export interface IPlugin extends IPluginManifest {
   id: string;
   /** Stored setting. The firmware does not run plugins yet, see `running`. */
   enabled: boolean;
@@ -8,24 +18,15 @@ export interface IPlugin {
   bytes: number;
 }
 
-export type PluginRisk = 'low' | 'network' | 'high';
-
-export interface IPluginPermission {
-  label: string;
-  short: string;
-  risk: PluginRisk;
+/** Everything needed to install a plugin. */
+export interface IPluginPackage extends IPluginManifest {
+  id: string;
+  /** Lua source */
+  source: string;
 }
 
 /** A plugin offered in the marketplace. */
-export interface ICatalogPlugin {
-  id: string;
-  name: string;
-  version: string;
-  author: string;
-  description: string;
+export interface ICatalogPlugin extends IPluginPackage {
   categories: string[];
   features: string[];
-  permissions: IPluginPermission[];
-  /** Lua source that gets uploaded to the miner */
-  source: string;
 }
