@@ -18,7 +18,7 @@ ar rcs "$out/lua.a" "$out"/*.o
 for test in validate api storage vm; do
     "${CC:-cc}" "${flags[@]}" -Wall -Werror "tests/plugins/$test.c" "$out/lua.a" -lm -o "$out/$test"
     args=()
-    [[ $test == vm ]] && args=(examples/plugins/block-party/main.lua)
+    [[ $test == vm ]] && args=(examples/plugins/{block-party,heartbeat}/main.lua)
     timeout 10 "$out/$test" ${args[@]+"${args[@]}"}
     echo "$test: PASS"
 done

@@ -22,6 +22,12 @@ static bool start(const char *source,uint16_t caps){
     logs=0;last_log[0]=0;
     return plugin_vm_open(&vm,source,strlen(source));
 }
+static bool start_file(const char *path,uint16_t caps){
+    static char source[8193];
+    FILE *f=fopen(path,"rb");assert(f);
+    size_t n=fread(source,1,sizeof source-1,f);fclose(f);source[n]=0;
+    return start(source,caps);
+}
 static bool fails(const char *source,const char *error){
     return !start(source,ALL) && strstr(vm.error,error);
 }
@@ -75,12 +81,13 @@ int main(int argc,char **argv){
     assert(vm.store_dirty && vm.store_len==1 && vm.store[0]=='a');
     assert(fails("local s='xxxxxxxx' for i=1,8 do s=s..s end forge.save(s)","longer than"));
 
-    // The bundled example
-    assert(argc==2);
-    FILE *f=fopen(argv[1],"rb");assert(f);
-    static char source[8193];
-    size_t n=fread(source,1,sizeof source-1,f);fclose(f);source[n]=0;
-    assert(start(source,PLUGIN_CAP_BLOCKS|PLUGIN_CAP_LED));
+    // The bundled examples
+    assert(argc==3);
+    assert(start_file(argv[2],PLUGIN_CAP_STATS|PLUGIN_CAP_STORAGE));
+    assert(!strcmp(last_log,"Start number 1") && vm.store_dirty && vm.store_len==1 && vm.store[0]=='1');
+    clock_ms+=30000;
+    assert(plugin_vm_tick(&vm) && !strcmp(last_log,"2475 GH/s, 60.0 C, 0.0 W, 7 accepted, 0 rejected"));
+    assert(start_file(argv[1],PLUGIN_CAP_BLOCKS|PLUGIN_CAP_LED));
     for(int i=0;i<10;i++){clock_ms+=1000;assert(plugin_vm_tick(&vm));}
     assert(blinks==5);
     assert(plugin_vm_block(&vm,1));

@@ -1,0 +1,8 @@
+{
+  "id": "heartbeat",
+  "name": "Heartbeat",
+  "version": "1.0.0",
+  "author": "WantClue",
+  "description": "Writes hashrate, temperature and shares to the plugin log and counts its own starts.",
+  "permissions": ["stats", "storage"]
+}

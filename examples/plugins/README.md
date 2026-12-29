@@ -4,6 +4,9 @@ A plugin is two files: `plugin.json` (see `main/plugin_manifest.h` for the
 fields) and `main.lua` with up to 8 KB of Lua. Choose both under
 **Plugins > Installed > Sideload a plugin**, then enable it.
 
+Examples: `block-party` blinks the LED, `heartbeat` can be checked entirely in
+the browser.
+
 `main.lua` runs once when the plugin starts. Whatever should happen later has to
 be registered there with `forge.every` or `forge.on_block`.
 
