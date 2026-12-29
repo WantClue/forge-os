@@ -17,17 +17,6 @@
     <button pButton type="button" class="p-button-secondary" label="Try again" (click)="load()"></button>
 </section>
 
-<form *ngIf="state === 'locked'" class="panel plugins-unlock" (ngSubmit)="unlock()">
-    <h2 class="panel-title">Enter the plugin management token</h2>
-    <p class="muted">This is the token set when the firmware was built. It is kept until you close this browser tab.</p>
-    <p-inputGroup>
-        <input pInputText type="password" name="token" autocomplete="off" aria-label="Plugin management token"
-            placeholder="Token" [(ngModel)]="token" />
-        <button pButton type="submit" label="Unlock" [disabled]="!token.trim()"></button>
-    </p-inputGroup>
-    <small *ngIf="tokenRejected" class="p-error" role="alert">The miner did not accept this token.</small>
-</form>
-
 <p-tabView *ngIf="state === 'ready'" [(activeIndex)]="activeTab">
     <p-tabPanel header="Marketplace">
         <p *ngIf="catalogState === 'loading'" class="muted">Loading the marketplace…</p>

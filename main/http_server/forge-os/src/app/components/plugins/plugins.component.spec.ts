@@ -20,7 +20,7 @@ describe('PluginsComponent', () => {
 
   beforeEach(() => {
     service = jasmine.createSpyObj<PluginService>('PluginService',
-      ['getCatalog', 'list', 'install', 'setEnabled', 'remove', 'setToken', 'clearToken', 'hasToken']);
+      ['getCatalog', 'list', 'install', 'setEnabled', 'remove']);
     service.getCatalog.and.returnValue(of([]));
     service.list.and.returnValue(of([{
       id: 'demo', enabled: true, running: false, state: 'failed', memory: 0, error: 'main.lua:1: boom', log: ['hello'], bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
@@ -50,13 +50,11 @@ describe('PluginsComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('hello');
   });
 
-  it('asks for a token on 401 and forgets a rejected one', () => {
-    service.list.and.returnValue(throwError(() => ({ status: 401 })));
-    service.hasToken.and.returnValue(true);
+  it('shows why the miner refused a request', () => {
+    service.list.and.returnValue(throwError(() => ({ error: { error: 'plugin storage unavailable' } })));
     fixture.detectChanges();
-    expect(component.state).toBe('locked');
-    expect(component.tokenRejected).toBeTrue();
-    expect(service.clearToken).toHaveBeenCalled();
+    expect(component.state).toBe('error');
+    expect(component.errorMessage).toContain('plugin storage unavailable');
   });
 
   it('installs a sideloaded plugin only after the permissions were confirmed', async () => {

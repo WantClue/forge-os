@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
-#define CONFIG_FORGE_PLUGIN_TOKEN "012345678901234567890123456789ab"
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NVS_NOT_FOUND 2
@@ -17,14 +16,14 @@ typedef struct {int method; const char *uri; size_t content_len; const char *dat
 typedef struct {const char *uri; int method; int (*handler)(httpd_req_t *);} httpd_uri_t;
 static int status;
 static char response[8192];
-static const char *token = "";
+static const char *marker;
 static int registered;
 static bool denied;
 static int httpd_register_uri_handler(int s,const httpd_uri_t *u){assert(u->handler);registered++;return 0;}
 static int is_network_allowed(httpd_req_t *r){return denied ? ESP_FAIL : ESP_OK;}
 static int httpd_req_get_hdr_value_str(httpd_req_t *r,const char *k,char *v,size_t n){
-    assert(!strcmp(k,"X-Forge-Token"));
-    return snprintf(v,n,"%s",token)>=(int)n?-1:0;
+    assert(!strcmp(k,"X-Forge-Plugins"));
+    return !marker || snprintf(v,n,"%s",marker)>=(int)n ? -1 : 0;
 }
 static int httpd_resp_set_status(httpd_req_t *r,const char *s){status=atoi(s);return 0;}
 static int httpd_resp_set_type(httpd_req_t *r,const char *s){return 0;}
@@ -142,10 +141,10 @@ static void version_1(void){
 int main(void){
     assert(plugin_register(1)==0);
     assert(registered==4);
-    assert(call(HTTP_GET,BASE,"")==401);
-    token=CONFIG_FORGE_PLUGIN_TOKEN "x";
-    assert(call(HTTP_PUT,BASE "/test",LUA("return 1"))==401);
-    token=CONFIG_FORGE_PLUGIN_TOKEN;
+    assert(call(HTTP_GET,BASE,"")==403);
+    marker="12";
+    assert(call(HTTP_PUT,BASE "/test",LUA("return 1"))==403);
+    marker="1";
     denied=true;
     assert(call(HTTP_GET,BASE,"")==401);
     denied=false;

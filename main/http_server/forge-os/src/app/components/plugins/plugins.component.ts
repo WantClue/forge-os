@@ -15,7 +15,7 @@ const MAX_SOURCE_BYTES = 8192;
 const MAX_MANIFEST_BYTES = 4096;
 const REFRESH_MS = 5000;
 
-type PageState = 'loading' | 'ready' | 'locked' | 'error';
+type PageState = 'loading' | 'ready' | 'error';
 
 @Component({
     selector: 'app-plugins',
@@ -49,8 +49,6 @@ export class PluginsComponent implements OnInit, OnDestroy {
 
   public state: PageState = 'loading';
   public errorMessage = '';
-  public token = '';
-  public tokenRejected = false;
 
   public activeTab = 0;
   public plugins: IPlugin[] = [];
@@ -94,24 +92,14 @@ export class PluginsComponent implements OnInit, OnDestroy {
       next: plugins => {
         this.plugins = plugins;
         this.state = 'ready';
-        this.tokenRejected = false;
       },
       error: (error: HttpErrorResponse) => {
-        if (error.status === 401) {
-          this.lock();
-        } else if (!quiet) {
+        if (!quiet) {
           this.errorMessage = this.describe(error);
           this.state = 'error';
         }
       }
     });
-  }
-
-  public unlock(): void {
-    this.pluginService.setToken(this.token.trim());
-    this.token = '';
-    this.state = 'loading';
-    this.load();
   }
 
   // ---------- Marketplace ----------
@@ -267,29 +255,12 @@ export class PluginsComponent implements OnInit, OnDestroy {
         this.toastr.success(message, 'Plugins');
         this.load();
       },
-      error: (error: HttpErrorResponse) => {
-        if (error.status === 401) {
-          this.installModal.isVisible = false;
-          this.removeModal.isVisible = false;
-          this.lock();
-        } else {
-          this.toastr.error(this.describe(error), 'Plugins');
-        }
-      }
+      error: (error: HttpErrorResponse) => this.toastr.error(this.describe(error), 'Plugins')
     });
-  }
-
-  private lock(): void {
-    this.tokenRejected = this.pluginService.hasToken();
-    this.pluginService.clearToken();
-    this.state = 'locked';
   }
 
   private describe(error: HttpErrorResponse): string {
     const reason = error.error?.error;
-    if (reason === 'plugin API not configured') {
-      return 'This firmware was built without a plugin management token, so plugins are turned off.';
-    }
     return reason ? `The miner answered: ${reason}.` : 'Could not reach the plugin API on this miner.';
   }
 }

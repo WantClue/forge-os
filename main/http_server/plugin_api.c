@@ -353,25 +353,14 @@ static esp_err_t mount_storage(void)
     return status;
 }
 
-static bool token_configured(void)
-{
-    size_t len = strlen(CONFIG_FORGE_PLUGIN_TOKEN);
-    return len >= 32 && len <= 64;
-}
-
 static esp_err_t plugin_request(httpd_req_t *req)
 {
-    const char *expected = CONFIG_FORGE_PLUGIN_TOKEN;
-    char token[65] = {0};
-    size_t len = strlen(expected);
-    if (!token_configured())
-        return REJECT("503 Service Unavailable", "plugin API not configured");
-    if (is_network_allowed(req) != ESP_OK ||
-        httpd_req_get_hdr_value_str(req, "X-Forge-Token", token, sizeof(token)) != ESP_OK)
-        return REJECT("401 Unauthorized", "unauthorized");
-    unsigned diff = 0;
-    for (size_t i = 0; i <= len; ++i) diff |= token[i] ^ expected[i];
-    if (diff) return REJECT("401 Unauthorized", "unauthorized");
+    if (is_network_allowed(req) != ESP_OK) return REJECT("401 Unauthorized", "unauthorized");
+    // Not a secret. Browsers ask before another website may send this header,
+    // and set_cors_headers() doesn't allow it: keep it off that list.
+    char marker[2];
+    if (httpd_req_get_hdr_value_str(req, "X-Forge-Plugins", marker, sizeof(marker)) != ESP_OK || strcmp(marker, "1"))
+        return REJECT("403 Forbidden", "X-Forge-Plugins header missing");
 
     operation_t op;
     char id[ID_LIMIT + 1] = {0};
@@ -410,8 +399,7 @@ static esp_err_t plugin_request(httpd_req_t *req)
 
 void plugin_autostart(bool hold)
 {
-    // Without a token nobody could turn a plugin off again.
-    if (!token_configured() || !plugin_storage_claimed()) return;
+    if (!plugin_storage_claimed()) return;
 
     pthread_mutex_lock(&storage_lock);
     plugin_record_t *record = PLUGIN_MALLOC(sizeof(*record));

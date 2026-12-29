@@ -6,8 +6,9 @@ import { ICatalogPlugin, IPlugin, IPluginPackage } from 'src/models/IPlugin';
 
 import { environment } from '../../environments/environment';
 
-const TOKEN_KEY = 'PLUGIN_TOKEN';
 const ROOT = '/api/plugins';
+/** The miner requires this header because other websites can't send it. */
+const HEADERS = new HttpHeaders({ 'X-Forge-Plugins': '1' });
 /** Built from https://github.com/WantClue/bitplug */
 const CATALOG_URL = 'https://wantclue.github.io/bitplug/index.json';
 
@@ -32,19 +33,6 @@ export class PluginService {
 
   constructor(private httpClient: HttpClient) { }
 
-  /** Kept for this browser tab only. */
-  public setToken(token: string): void {
-    sessionStorage.setItem(TOKEN_KEY, token);
-  }
-
-  public clearToken(): void {
-    sessionStorage.removeItem(TOKEN_KEY);
-  }
-
-  public hasToken(): boolean {
-    return !!sessionStorage.getItem(TOKEN_KEY);
-  }
-
   /**
    * Loaded by the browser, not by the miner. Leaves out plugins that need a
    * permission this version does not know: the miner would refuse them.
@@ -60,7 +48,7 @@ export class PluginService {
 
   public list(): Observable<IPlugin[]> {
     if (!environment.production) return this.mocked(() => this.mock.map(p => ({ ...p })));
-    return this.httpClient.get<IPlugin[]>(ROOT, { headers: this.headers() });
+    return this.httpClient.get<IPlugin[]>(ROOT, { headers: HEADERS });
   }
 
   /**
@@ -75,7 +63,7 @@ export class PluginService {
         id, enabled: false, running: false, state: 'stopped', memory: 0, error: '', log: [], bytes: new Blob([source]).size, ...manifest
       }));
     }
-    return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source }, { headers: this.headers() });
+    return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source }, { headers: HEADERS });
   }
 
   public setEnabled(id: string, enabled: boolean): Observable<unknown> {
@@ -83,17 +71,12 @@ export class PluginService {
       return this.mocked(() => this.mock.filter(p => p.id === id).forEach(p =>
         Object.assign(p, { enabled, running: enabled, state: enabled ? 'running' : 'stopped', memory: enabled ? 20480 : 0, error: '', log: [] })));
     }
-    return this.httpClient.post(`${ROOT}/${id}/${enabled ? 'enable' : 'disable'}`, null, { headers: this.headers() });
+    return this.httpClient.post(`${ROOT}/${id}/${enabled ? 'enable' : 'disable'}`, null, { headers: HEADERS });
   }
 
   public remove(id: string): Observable<unknown> {
     if (!environment.production) return this.mocked(() => this.mock = this.mock.filter(p => p.id !== id));
-    return this.httpClient.delete(`${ROOT}/${id}`, { headers: this.headers() });
-  }
-
-  private headers(): HttpHeaders {
-    const token = sessionStorage.getItem(TOKEN_KEY);
-    return token ? new HttpHeaders({ 'X-Forge-Token': token }) : new HttpHeaders();
+    return this.httpClient.delete(`${ROOT}/${id}`, { headers: HEADERS });
   }
 
   private mocked<T>(action: () => T): Observable<T> {
