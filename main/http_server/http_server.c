@@ -1681,8 +1681,7 @@ esp_err_t start_rest_server(void * pvParameters)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
-    // Reserve room for Lua's bounded recursive parser on configured builds.
-    config.stack_size = sizeof(CONFIG_FORGE_PLUGIN_TOKEN) > 32 ? 24576 : 8192;
+    config.stack_size = 8192;
     // Leave descriptors available for DNS, Stratum and outbound services.
     config.max_open_sockets = 8;
     config.max_uri_handlers = 34;

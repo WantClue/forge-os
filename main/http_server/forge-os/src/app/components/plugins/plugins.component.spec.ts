@@ -23,7 +23,7 @@ describe('PluginsComponent', () => {
       ['getCatalog', 'list', 'install', 'setEnabled', 'remove', 'setToken', 'clearToken', 'hasToken']);
     service.getCatalog.and.returnValue(of([]));
     service.list.and.returnValue(of([{
-      id: 'demo', enabled: true, running: false, bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
+      id: 'demo', enabled: true, running: false, state: 'failed', memory: 0, error: 'main.lua:1: boom', log: ['hello'], bytes: 100, name: 'Demo', version: '1.0.0', author: '', description: '', permissions: []
     }]));
     service.install.and.returnValue(of({}));
 
@@ -44,6 +44,8 @@ describe('PluginsComponent', () => {
     expect(component.state).toBe('ready');
     expect(component.activeTab).toBe(1);
     expect(fixture.nativeElement.textContent).toContain('Demo');
+    expect(fixture.nativeElement.textContent).toContain('main.lua:1: boom');
+    expect(fixture.nativeElement.textContent).toContain('hello');
   });
 
   it('asks for a token on 401 and forgets a rejected one', () => {

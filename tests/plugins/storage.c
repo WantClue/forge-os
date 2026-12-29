@@ -25,6 +25,10 @@ static int mounts, writes, blocked, failed_read, mount_err;
 static esp_partition_t dynamic[2];
 static int count;
 static int esp_flash_get_size(void *chip,uint32_t *s){*s=logical;return 0;}
+static int esp_flash_read(void *chip,void *data,uint32_t off,uint32_t size){
+    assert(off>=0xf22000 && off+size<=0xf43000); if(failed_read)return -1;
+    memcpy(data,tail+off-0xf22000,size);return 0;
+}
 static int esp_flash_get_physical_size(void *chip,uint32_t *s){*s=physical;return 0;}
 static const esp_partition_t *esp_partition_find_first(int t,int st,const char *label){
     for(int i=0;i<8;i++) if(!strcmp(label,layout[i].label))return &layout[i];
@@ -56,8 +60,8 @@ int main(void){
     failed_read=1;assert(boot()!=0);failed_read=0;
     tail[131071]=0;assert(boot()!=0);tail[131071]=255;
     tail[sizeof tail-1]=0;assert(boot()!=0);tail[sizeof tail-1]=255;
-    assert(!mounts && !writes);
-    assert(boot()==0 && mounts==1 && writes==1);
+    assert(!mounts && !writes && !plugin_storage_claimed());
+    assert(boot()==0 && mounts==1 && writes==1 && plugin_storage_claimed());
     tail[23]=42;assert(boot()==0 && mounts==2 && writes==1 && tail[23]==42);
     mount_err=-1;assert(boot()!=0 && mounts==3 && writes==1);mount_err=0;
     tail[131072]^=1;assert(boot()!=0 && mounts==3 && writes==1);

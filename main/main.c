@@ -12,7 +12,7 @@
 #include "asic_task.h"
 #include "create_jobs_task.h"
 #include "hashrate_monitor_task.h"
-#include "forge_lua.h"
+#include "plugin_runtime.h"
 #include "esp_netif.h"
 #include "time_sync.h"
 #include "system.h"
@@ -179,6 +179,8 @@ void app_main(void)
 
     xTaskCreate(POWER_MANAGEMENT_task, "power management", 8192, (void *) &GLOBAL_STATE, 10, NULL);
 
+    plugin_runtime_init(&GLOBAL_STATE);
+
     //start the API for AxeOS
     start_rest_server((void *) &GLOBAL_STATE);
     EventBits_t result_bits = wifi_connect();
@@ -240,7 +242,7 @@ void app_main(void)
     xTaskCreate(ASIC_task, "asic", 8192, (void *) &GLOBAL_STATE, 10, NULL);
     xTaskCreate(ASIC_result_task, "asic result", 8192, (void *) &GLOBAL_STATE, 15, NULL);
     xTaskCreate(hashrate_monitor_task, "hashrate monitor", 4096, (void *) &GLOBAL_STATE, 5, NULL);
-    forge_lua_start();
+    plugin_autostart(plugin_runtime_unsafe_boot());
 }
 
 void MINER_set_wifi_status(wifi_status_t status, int retry_count, int reason)

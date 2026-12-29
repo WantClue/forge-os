@@ -11,9 +11,20 @@ export interface IPluginManifest {
 /** One entry of GET /api/plugins. `permissions` are the ones approved at install. */
 export interface IPlugin extends IPluginManifest {
   id: string;
-  /** Stored setting. The firmware does not run plugins yet, see `running`. */
+  /** Stored setting, see `state` for what the plugin is doing */
   enabled: boolean;
   running: boolean;
+  /**
+   * `finished`: ran, but registered nothing to do later.
+   * `held`: not started because the miner crashed or overheated.
+   */
+  state: 'stopped' | 'running' | 'finished' | 'failed' | 'held';
+  /** Lua memory in use, in bytes */
+  memory: number;
+  /** Why the plugin failed */
+  error: string;
+  /** Latest log lines, oldest first */
+  log: string[];
   /** Size of the stored Lua source */
   bytes: number;
 }

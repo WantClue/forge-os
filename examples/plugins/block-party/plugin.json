@@ -1,0 +1,8 @@
+{
+  "id": "block-party",
+  "name": "Block Party",
+  "version": "1.0.0",
+  "author": "WantClue",
+  "description": "Blinks the status LED for an hour when this miner finds a block.",
+  "permissions": ["blocks", "led"]
+}

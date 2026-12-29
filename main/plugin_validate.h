@@ -3,6 +3,13 @@
 #include <string.h>
 #include "lua.h"
 #include "lauxlib.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+// Internal RAM is too tight while mining.
+#define LUA_REALLOC(ptr, size) heap_caps_realloc(ptr, size, MALLOC_CAP_SPIRAM)
+#else
+#define LUA_REALLOC(ptr, size) realloc(ptr, size)
+#endif
 
 #define LUA_HEAP_LIMIT (64u * 1024u)
 
@@ -24,7 +31,7 @@ static void *limited_alloc(void *ud, void *ptr, size_t old_size, size_t size)
     if (size > LUA_HEAP_LIMIT - remaining) {
         return NULL;
     }
-    void *result = realloc(ptr, size);
+    void *result = LUA_REALLOC(ptr, size);
     if (result) {
         budget->used = remaining + size;
         if (budget->used > budget->peak) {
@@ -44,4 +51,12 @@ static inline int plugin_validate(const char *source, size_t length)
     int status = luaL_loadbufferx(L, source, length, "@plugin.lua", "t");
     lua_close(L);
     return status;
+}
+
+// NULL, or what is wrong with the source.
+static inline const char *plugin_syntax_problem(const char *source, size_t length)
+{
+    int result = plugin_validate(source, length);
+    if (result == LUA_ERRMEM) return "parser memory limit";
+    return result == LUA_OK ? NULL : "invalid Lua source";
 }

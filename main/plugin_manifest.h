@@ -40,6 +40,10 @@ static const struct { const char *name; uint16_t bit; } plugin_caps[] = {
 };
 #define PLUGIN_CAP_COUNT (sizeof(plugin_caps) / sizeof(plugin_caps[0]))
 
+// Capabilities plugin_vm.h implements. The others can be installed, but such a
+// plugin can't be enabled yet.
+#define PLUGIN_CAPS_SUPPORTED (PLUGIN_CAP_STATS | PLUGIN_CAP_BLOCKS | PLUGIN_CAP_LED | PLUGIN_CAP_STORAGE)
+
 typedef struct {
     uint16_t caps;
     char hosts[PLUGIN_MAX_HOSTS][PLUGIN_HOST_LIMIT + 1]; // unused entries are empty
@@ -97,6 +101,11 @@ static inline bool plugin_parse_grants(const cJSON *list, plugin_grants_t *out)
         out->caps |= bit;
     }
     return true;
+}
+
+static inline bool plugin_grants_supported(const plugin_grants_t *grants)
+{
+    return !(grants->caps & ~PLUGIN_CAPS_SUPPORTED) && !grants->hosts[0][0];
 }
 
 // Copies a printable string. A missing optional field becomes "".

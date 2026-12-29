@@ -2,8 +2,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include "plugin_validate.h"
-#include "plugin_manifest.h"
+#include <stdlib.h>
+#include <pthread.h>
+#include "plugin_record.h"
+#include "plugin_runtime.h"
 #ifdef ESP_PLATFORM
 #include "http_server.h"
 #include "nvs.h"
@@ -12,30 +14,18 @@
 #endif
 
 #define PLUGIN_ROOT "/api/plugins"
-#define PLUGIN_PARTITION "plugins"
 #ifdef ESP_PLATFORM
 #include "plugin_storage.h"
 #endif
 #define SLOT_COUNT 8
-#define ID_LIMIT 24
-#define SOURCE_LIMIT 8192
 
 // Lua source grows when it is escaped as JSON.
 #define BODY_LIMIT 24576
 
-// One blob per slot keeps the source, its manifest and its desired state
-// together. HTTP handlers are serialized on the server task. No VM executes
-// these blobs yet.
-typedef struct {
-    uint8_t version;
-    uint8_t enabled;
-    char id[ID_LIMIT + 1];
-    plugin_manifest_t manifest; // grants hold what the user approved
-    char source[SOURCE_LIMIT];
-} plugin_record_t;
-#define RECORD_VERSION 2
-#define RECORD_HEADER offsetof(plugin_record_t, source)
-_Static_assert(RECORD_HEADER == 530, "stored record layout changed");
+// Held while records are read or changed, so that what is stored and what is
+// running stay in step. HTTP handlers run on one task, plugin_autostart() on
+// another.
+static pthread_mutex_t storage_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Version 1 had the source right after the id and no manifest.
 #define V1_HEADER (offsetof(plugin_record_t, id) + ID_LIMIT + 1)
@@ -125,6 +115,29 @@ static esp_err_t load_record(nvs_handle_t handle, const char *key, plugin_record
     return ESP_OK;
 }
 
+static bool add_status(cJSON *item, const char *id)
+{
+    static const char *const names[] = {
+        [PLUGIN_STOPPED] = "stopped", [PLUGIN_RUNNING] = "running", [PLUGIN_FINISHED] = "finished",
+        [PLUGIN_FAILED] = "failed", [PLUGIN_HELD] = "held",
+    };
+    plugin_status_t status;
+    plugin_runtime_status(id, &status);
+    cJSON *log;
+    if (!cJSON_AddBoolToObject(item, "running", status.state == PLUGIN_RUNNING) ||
+        !cJSON_AddStringToObject(item, "state", names[status.state]) ||
+        !cJSON_AddNumberToObject(item, "memory", status.memory) ||
+        !cJSON_AddStringToObject(item, "error", status.error) ||
+        !(log = cJSON_AddArrayToObject(item, "log"))) return false;
+    unsigned first = status.log_count > PLUGIN_LOG_LINES ? status.log_count - PLUGIN_LOG_LINES : 0;
+    for (unsigned i = first; i < status.log_count; ++i) {
+        cJSON *line = cJSON_CreateString(status.log[i % PLUGIN_LOG_LINES]);
+        if (!line) return false;
+        cJSON_AddItemToArray(log, line);
+    }
+    return true;
+}
+
 static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record)
 {
     cJSON *list = cJSON_CreateArray();
@@ -142,13 +155,13 @@ static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_reco
         if (!item || !cJSON_AddItemToArray(list, item) ||
             !cJSON_AddStringToObject(item, "id", record->id) ||
             !cJSON_AddBoolToObject(item, "enabled", record->enabled) ||
-            !cJSON_AddBoolToObject(item, "running", false) ||
             !cJSON_AddNumberToObject(item, "bytes", source_len) ||
             !cJSON_AddStringToObject(item, "name", m->name) ||
             !cJSON_AddStringToObject(item, "version", m->version) ||
             !cJSON_AddStringToObject(item, "author", m->author) ||
             !cJSON_AddStringToObject(item, "description", m->description) ||
-            !plugin_add_grants(item, "permissions", &m->grants)) {
+            !plugin_add_grants(item, "permissions", &m->grants) ||
+            !add_status(item, record->id)) {
             cJSON_Delete(list);
             return REJECT("503 Service Unavailable", "out of memory");
         }
@@ -161,10 +174,39 @@ static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_reco
     return err;
 }
 
+// Enabled plugins other than this one, or -1 if the storage can't be read.
+static int count_other_enabled(nvs_handle_t handle, plugin_record_t *record, const char *id)
+{
+    int count = 0;
+    for (int i = 0; i < SLOT_COUNT; ++i) {
+        const char key[2] = {'0' + i, 0};
+        size_t source_len = 0;
+        esp_err_t err = load_record(handle, key, record, &source_len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK) return -1;
+        if (record->enabled && strcmp(record->id, id)) ++count;
+    }
+    return count;
+}
+
+// Forgets what the previous plugin in this slot saved.
+static bool erase_plugin_data(const char *key)
+{
+    nvs_handle_t handle;
+    if (nvs_open_from_partition(PLUGIN_PARTITION, PLUGIN_DATA_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return false;
+    esp_err_t err = nvs_erase_key(handle, key);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+}
+
 static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record,
                         operation_t op, const char *id, const plugin_record_t *incoming, size_t incoming_len)
 {
     if (op == LIST) return list_plugins(req, handle, record);
+
+    int others = op == ENABLE ? count_other_enabled(handle, record, id) : 0;
+    if (others < 0) return STORAGE_ERROR();
 
     char free_slot = 0;
     char key[2] = {0};
@@ -179,6 +221,13 @@ static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *
         if (err != ESP_OK) return STORAGE_ERROR();
         if (strcmp(record->id, id)) continue;
         if (op == INSTALL) return REJECT("409 Conflict", "plugin already installed");
+        if (op == ENABLE) {
+            if (!plugin_grants_supported(&record->manifest.grants))
+                return REJECT("409 Conflict", "this firmware can't provide all its permissions yet");
+            if (others >= PLUGIN_RUN_MAX) return REJECT("409 Conflict", "two plugins are already enabled");
+        } else if (!plugin_runtime_stop(id)) {
+            return REJECT("503 Service Unavailable", "plugin is busy, try again");
+        }
         if (op == REMOVE) {
             err = nvs_erase_key(handle, key);
         } else if (record->enabled != (op == ENABLE)) {
@@ -186,11 +235,16 @@ static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *
             err = nvs_set_blob(handle, key, record, RECORD_HEADER + source_len);
         }
         if (err != ESP_OK || nvs_commit(handle) != ESP_OK) return STORAGE_ERROR();
+        // Also restarts a plugin that failed or was held after a crash
+        if (op == ENABLE && !plugin_runtime_start(key[0], record, source_len))
+            return REJECT("503 Service Unavailable", "not enough memory to start the plugin");
+        if (op == REMOVE) erase_plugin_data(key); // INSTALL makes sure of it
         return respond(req, "200 OK", "{\"ok\":true}");
     }
     if (op != INSTALL) return REJECT("404 Not Found", "plugin not found");
     if (!free_slot) return REJECT("507 Insufficient Storage", "no free slots");
     key[0] = free_slot;
+    if (!erase_plugin_data(key)) return STORAGE_ERROR();
     if (nvs_set_blob(handle, key, incoming, RECORD_HEADER + incoming_len) != ESP_OK || nvs_commit(handle) != ESP_OK)
         return STORAGE_ERROR();
     return respond(req, "201 Created", "{\"enabled\":false,\"running\":false}");
@@ -239,9 +293,8 @@ static const char *parse_package(const cJSON *package, bool need_approval, plugi
     if (!cJSON_IsString(source) || !source->valuestring[0]) return "empty source";
     *source_len = strlen(source->valuestring);
     if (*source_len > SOURCE_LIMIT) return "source exceeds 8192 bytes";
-    int result = plugin_validate(source->valuestring, *source_len);
-    if (result == LUA_ERRMEM) return "parser memory limit";
-    if (result != LUA_OK) return "invalid Lua source";
+    problem = plugin_runtime_check(source->valuestring, *source_len);
+    if (problem) return problem;
     memcpy(record->source, source->valuestring, *source_len);
     return NULL;
 }
@@ -259,7 +312,7 @@ static bool receive_package(httpd_req_t *req, bool need_approval, plugin_record_
         *result = REJECT("413 Payload Too Large", "package exceeds 24576 bytes");
         return false;
     }
-    char *body = malloc(req->content_len);
+    char *body = PLUGIN_MALLOC(req->content_len);
     if (!body) {
         *result = REJECT("503 Service Unavailable", "out of memory");
         return false;
@@ -288,12 +341,30 @@ static bool receive_package(httpd_req_t *req, bool need_approval, plugin_record_
     return true;
 }
 
+// Latches initialization failures until reboot. Storage lock held.
+static esp_err_t mount_storage(void)
+{
+    static bool attempted;
+    static esp_err_t status = ESP_FAIL;
+    if (!attempted) {
+        attempted = true;
+        status = plugin_storage_init();
+    }
+    return status;
+}
+
+static bool token_configured(void)
+{
+    size_t len = strlen(CONFIG_FORGE_PLUGIN_TOKEN);
+    return len >= 32 && len <= 64;
+}
+
 static esp_err_t plugin_request(httpd_req_t *req)
 {
     const char *expected = CONFIG_FORGE_PLUGIN_TOKEN;
     char token[65] = {0};
     size_t len = strlen(expected);
-    if (len < 32 || len >= sizeof(token))
+    if (!token_configured())
         return REJECT("503 Service Unavailable", "plugin API not configured");
     if (is_network_allowed(req) != ESP_OK ||
         httpd_req_get_hdr_value_str(req, "X-Forge-Token", token, sizeof(token)) != ESP_OK)
@@ -308,7 +379,7 @@ static esp_err_t plugin_request(httpd_req_t *req)
     plugin_record_t *incoming = NULL;
     size_t incoming_len = 0;
     if (op == INSTALL || op == VALIDATE) {
-        incoming = malloc(sizeof(*incoming));
+        incoming = PLUGIN_MALLOC(sizeof(*incoming));
         if (!incoming) return REJECT("503 Service Unavailable", "out of memory");
         esp_err_t outcome = ESP_FAIL;
         bool ok = receive_package(req, op == INSTALL, incoming, &incoming_len, &outcome);
@@ -319,30 +390,46 @@ static esp_err_t plugin_request(httpd_req_t *req)
         strcpy(incoming->id, id);
     } else if (req->content_len) return REJECT("400 Bad Request", "unexpected body");
 
-    // HTTP handlers run serially. Never block miner startup or claim flash
-    // on an unauthorized request. Latch initialization failures until reboot.
-    static bool attempted;
-    static esp_err_t storage_status = ESP_FAIL;
-    if (!attempted) {
-        attempted = true;
-        storage_status = plugin_storage_init();
-    }
-    if (storage_status != ESP_OK) {
-        free(incoming);
-        return STORAGE_ERROR();
-    }
-    plugin_record_t *record = malloc(sizeof(*record));
+    // Never claim flash on an unauthorized request.
+    pthread_mutex_lock(&storage_lock);
+    plugin_record_t *record = PLUGIN_MALLOC(sizeof(*record));
     nvs_handle_t handle;
     esp_err_t result;
-    if (record && nvs_open_from_partition(PLUGIN_PARTITION, "lua", NVS_READWRITE, &handle) == ESP_OK) {
+    if (record && mount_storage() == ESP_OK &&
+        nvs_open_from_partition(PLUGIN_PARTITION, "lua", NVS_READWRITE, &handle) == ESP_OK) {
         result = manage(req, handle, record, op, id, incoming, incoming_len);
         nvs_close(handle);
     } else {
         result = STORAGE_ERROR();
     }
+    pthread_mutex_unlock(&storage_lock);
     free(record);
     free(incoming);
     return result;
+}
+
+void plugin_autostart(bool hold)
+{
+    // Without a token nobody could turn a plugin off again.
+    if (!token_configured() || !plugin_storage_claimed()) return;
+
+    pthread_mutex_lock(&storage_lock);
+    plugin_record_t *record = PLUGIN_MALLOC(sizeof(*record));
+    nvs_handle_t handle;
+    if (record && mount_storage() == ESP_OK &&
+        nvs_open_from_partition(PLUGIN_PARTITION, "lua", NVS_READONLY, &handle) == ESP_OK) {
+        for (int i = 0; i < SLOT_COUNT; ++i) {
+            const char key[2] = {'0' + i, 0};
+            size_t source_len = 0;
+            if (load_record(handle, key, record, &source_len) != ESP_OK || !record->enabled ||
+                !plugin_grants_supported(&record->manifest.grants)) continue;
+            if (hold) plugin_runtime_hold(key[0], record);
+            else plugin_runtime_start(key[0], record, source_len);
+        }
+        nvs_close(handle);
+    }
+    pthread_mutex_unlock(&storage_lock);
+    free(record);
 }
 
 esp_err_t plugin_register(httpd_handle_t server)

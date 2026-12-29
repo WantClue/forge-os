@@ -13,6 +13,17 @@
 #define PLUGIN_SIZE 0x20000u
 #define PLUGIN_MARK "forge_owner"
 
+static const uint8_t plugin_owner[32] = "ForgeOS:plugins:v1:f22000:20000";
+
+// True if an earlier boot claimed the area. Reads only, so booting never
+// claims flash on a miner that doesn't use plugins.
+static inline bool plugin_storage_claimed(void)
+{
+    uint8_t current[sizeof(plugin_owner)];
+    return esp_flash_read(NULL, current, PLUGIN_BASE + PLUGIN_SIZE, sizeof(current)) == ESP_OK &&
+           !memcmp(current, plugin_owner, sizeof(current));
+}
+
 static const esp_partition_t *lookup_partition(const char *label)
 {
     return esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, label);
@@ -69,16 +80,15 @@ static esp_err_t plugin_storage_init(void)
     if (lookup_partition(PLUGIN_PARTITION) != data || lookup_partition(PLUGIN_MARK) != marker)
         return ESP_FAIL;
 
-    static const uint8_t owner[32] = "ForgeOS:plugins:v1:f22000:20000";
-    uint8_t current[sizeof(owner)];
+    uint8_t current[sizeof(plugin_owner)];
     if (esp_partition_read(marker, 0, current, sizeof(current)) != ESP_OK ||
         !erased_region(marker, sizeof(current))) return ESP_FAIL;
-    if (memcmp(current, owner, sizeof(owner))) {
+    if (memcmp(current, plugin_owner, sizeof(plugin_owner))) {
         // Never erase a dirty tail or attempt to repair a torn ownership write.
         if (!erased_region(marker, 0) || !erased_region(data, 0)) return ESP_FAIL;
-        if (esp_partition_write(marker, 0, owner, sizeof(owner)) != ESP_OK ||
+        if (esp_partition_write(marker, 0, plugin_owner, sizeof(plugin_owner)) != ESP_OK ||
             esp_partition_read(marker, 0, current, sizeof(current)) != ESP_OK ||
-            memcmp(current, owner, sizeof(owner))) return ESP_FAIL;
+            memcmp(current, plugin_owner, sizeof(plugin_owner))) return ESP_FAIL;
     }
     return nvs_flash_init_partition(PLUGIN_PARTITION);
 }

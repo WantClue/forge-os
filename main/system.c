@@ -250,6 +250,16 @@ static void switch_led(int num, uint8_t state)
     }
 }
 
+// One short blink, unless the user turned the LED off.
+void SYSTEM_blink_led(GlobalState * GLOBAL_STATE)
+{
+    pthread_mutex_lock(&led_blink_lock);
+    if (GLOBAL_STATE->SYSTEM_MODULE.led_blink_enabled) {
+        switch_led(1, 1);
+    }
+    pthread_mutex_unlock(&led_blink_lock);
+}
+
 void SYSTEM_notify_accepted_share(GlobalState * GLOBAL_STATE, int pool_id)
 {
     SystemModule * module = &GLOBAL_STATE->SYSTEM_MODULE;
@@ -258,11 +268,7 @@ void SYSTEM_notify_accepted_share(GlobalState * GLOBAL_STATE, int pool_id)
     if (pool_id >= 0 && pool_id < POOL_COUNT) {
         GLOBAL_STATE->pools[pool_id].shares_accepted++;
     }
-    pthread_mutex_lock(&led_blink_lock);
-    if (module->led_blink_enabled) {
-        switch_led(1, 1);
-    }
-    pthread_mutex_unlock(&led_blink_lock);
+    SYSTEM_blink_led(GLOBAL_STATE);
 }
 
 esp_err_t SYSTEM_set_led_blink_enabled(GlobalState * GLOBAL_STATE, bool enabled)

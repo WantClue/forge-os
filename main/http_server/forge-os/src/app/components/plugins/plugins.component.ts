@@ -1,16 +1,19 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, OnInit, ViewChild } from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { ToastrService } from 'ngx-toastr';
-import { finalize, Observable } from 'rxjs';
+import { finalize, interval, Observable, Subscription } from 'rxjs';
 import { PluginService } from 'src/app/services/plugin.service';
 import { describePermission, IPluginPermission } from 'src/app/utils/plugin-permissions';
 import { ICatalogPlugin, IPlugin, IPluginManifest, IPluginPackage } from 'src/models/IPlugin';
 import { ModalComponent } from '../modal/modal.component';
 
-// Limits of main/http_server/plugin_api.c
+// Limits of main/http_server/plugin_api.c, plugin_runtime.h and plugin_validate.h
 const MAX_SLOTS = 8;
+const MAX_ENABLED = 2;
+const MAX_MEMORY_BYTES = 64 * 1024;
 const MAX_SOURCE_BYTES = 8192;
 const MAX_MANIFEST_BYTES = 4096;
+const REFRESH_MS = 5000;
 
 type PageState = 'loading' | 'ready' | 'locked' | 'error';
 
@@ -20,12 +23,14 @@ type PageState = 'loading' | 'ready' | 'locked' | 'error';
     styleUrls: ['./plugins.component.scss'],
     standalone: false
 })
-export class PluginsComponent implements OnInit {
+export class PluginsComponent implements OnInit, OnDestroy {
 
   @ViewChild('installModal') installModal!: ModalComponent;
   @ViewChild('removeModal') removeModal!: ModalComponent;
 
   public readonly maxSlots = MAX_SLOTS;
+  public readonly maxEnabled = MAX_ENABLED;
+  public readonly maxMemoryBytes = MAX_MEMORY_BYTES;
   public readonly maxSourceBytes = MAX_SOURCE_BYTES;
 
   public readonly filters = [
@@ -63,6 +68,8 @@ export class PluginsComponent implements OnInit {
 
   public fileError = '';
 
+  private refresh?: Subscription;
+
   constructor(
     private pluginService: PluginService,
     private toastr: ToastrService
@@ -75,9 +82,17 @@ export class PluginsComponent implements OnInit {
       this.activeTab = catalog.length ? 0 : 1;
     });
     this.load();
+    this.refresh = interval(REFRESH_MS).subscribe(() => {
+      if (this.state === 'ready' && !this.busy && document.visibilityState === 'visible') this.load(true);
+    });
   }
 
-  public load(): void {
+  ngOnDestroy(): void {
+    this.refresh?.unsubscribe();
+  }
+
+  /** `quiet` keeps showing the last known state if the miner does not answer. */
+  public load(quiet = false): void {
     this.pluginService.list().subscribe({
       next: plugins => {
         this.plugins = plugins;
@@ -87,7 +102,7 @@ export class PluginsComponent implements OnInit {
       error: (error: HttpErrorResponse) => {
         if (error.status === 401) {
           this.lock();
-        } else {
+        } else if (!quiet) {
           this.errorMessage = this.describe(error);
           this.state = 'error';
         }
@@ -145,18 +160,32 @@ export class PluginsComponent implements OnInit {
     return this.plugins.filter(plugin => plugin.enabled).length;
   }
 
-  get storedBytes(): number {
-    return this.plugins.reduce((sum, plugin) => sum + plugin.bytes, 0);
+  get usedMemory(): number {
+    return this.plugins.reduce((sum, plugin) => sum + plugin.memory, 0);
+  }
+
+  public trackById(_: number, plugin: IPlugin): string {
+    return plugin.id;
   }
 
   public stateText(plugin: IPlugin): string {
-    if (plugin.running) return 'Running';
-    return plugin.enabled ? 'Enabled, not running' : 'Disabled';
+    switch (plugin.state) {
+      case 'running': return 'Running';
+      case 'finished': return 'Finished, it has nothing left to do';
+      case 'failed': return `Stopped: ${plugin.error}`;
+      case 'held': return 'Paused because the miner crashed or overheated';
+      default: return plugin.enabled ? 'Enabled, not running' : 'Disabled';
+    }
   }
 
   public setEnabled(plugin: IPlugin, enabled: boolean): void {
     this.run(this.pluginService.setEnabled(plugin.id, enabled),
       `${plugin.name} is ${enabled ? 'enabled' : 'disabled'}.`);
+  }
+
+  /** Enabled, but needs a push to run again. */
+  public canRestart(plugin: IPlugin): boolean {
+    return plugin.enabled && !plugin.running;
   }
 
   public askRemove(plugin: IPlugin): void {

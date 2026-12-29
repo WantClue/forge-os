@@ -3,7 +3,7 @@ SRCS
     "./BitForgeHal/src/adc.c"
     "./BitForgeHal/src/i2c_bitforge.c"
     "main.c"
-    "forge_lua.c"
+    "plugin_runtime.c"
     "setup_ble.c"
     "./NvsManager/src/nvs_config.c"
     "./HMI/src/input.c"
@@ -74,7 +74,7 @@ EMBED_FILES
     "http_server/ap_page.html"
 )
 
-# The Lua heap budget doesn't bound recursive descent on the HTTP task stack.
+# The Lua heap budget doesn't bound recursive descent on the task stack.
 idf_component_get_property(lua_lib espressif__lua COMPONENT_LIB)
 target_compile_definitions(${lua_lib} PRIVATE LUAI_MAXCCALLS=16)
 

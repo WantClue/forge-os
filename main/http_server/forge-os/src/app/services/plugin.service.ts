@@ -18,12 +18,13 @@ export class PluginService {
   // Stand-in for the device in development builds
   private mock: IPlugin[] = [
     {
-      id: 'ntfy', enabled: true, running: false, bytes: 3174, name: 'ntfy Alerts', version: '1.2.0', author: 'WantClue',
-      description: 'Push notification to your phone when hashrate drops or the ASIC runs hot.', permissions: ['stats', 'net:ntfy.sh']
+      id: 'block-party', enabled: true, running: true, state: 'running', memory: 21504, error: '', log: ['Block found! Number 1 on this miner'],
+      bytes: 320, name: 'Block Party', version: '1.0.0', author: 'WantClue',
+      description: 'Blinks the status LED for an hour when this miner finds a block.', permissions: ['blocks', 'led']
     },
     {
-      id: 'my-fan-curve', enabled: false, running: false, bytes: 1240, name: 'My fan curve', version: '0.0.3', author: '',
-      description: '', permissions: ['stats', 'fan']
+      id: 'share-log', enabled: true, running: false, state: 'failed', memory: 0, error: "main.lua:4: attempt to index a nil value (local 's')", log: ['Starting'],
+      bytes: 1240, name: 'Share log', version: '0.0.3', author: '', description: '', permissions: ['stats', 'storage']
     }
   ];
 
@@ -60,14 +61,17 @@ export class PluginService {
     const { id, name, version, author, description, permissions, source } = plugin;
     const manifest = { name, version, author, description, permissions };
     if (!environment.production) {
-      return this.mocked(() => this.mock.push({ id, enabled: false, running: false, bytes: new Blob([source]).size, ...manifest }));
+      return this.mocked(() => this.mock.push({
+        id, enabled: false, running: false, state: 'stopped', memory: 0, error: '', log: [], bytes: new Blob([source]).size, ...manifest
+      }));
     }
     return this.httpClient.put(`${ROOT}/${id}`, { manifest, approved: permissions, source }, { headers: this.headers() });
   }
 
   public setEnabled(id: string, enabled: boolean): Observable<unknown> {
     if (!environment.production) {
-      return this.mocked(() => this.mock.filter(p => p.id === id).forEach(p => p.enabled = enabled));
+      return this.mocked(() => this.mock.filter(p => p.id === id).forEach(p =>
+        Object.assign(p, { enabled, running: enabled, state: enabled ? 'running' : 'stopped', memory: enabled ? 20480 : 0, error: '', log: [] })));
     }
     return this.httpClient.post(`${ROOT}/${id}/${enabled ? 'enable' : 'disable'}`, null, { headers: this.headers() });
   }

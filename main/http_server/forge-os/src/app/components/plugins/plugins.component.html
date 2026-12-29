@@ -1,12 +1,11 @@
 <header class="plugins-head">
     <p class="plugins-intro">
-        Store Lua plugins on your miner and choose which ones are enabled.
-        This firmware saves plugins but does not run them yet.
+        Add features to your miner with Lua plugins. They run in a sandbox and can only use what you approved.
     </p>
     <dl class="readout-strip plugins-totals" *ngIf="state === 'ready'">
-        <div><dt>Enabled</dt><dd>{{enabledCount}}</dd></div>
+        <div><dt>Enabled</dt><dd>{{enabledCount}} <small>/ {{maxEnabled}}</small></dd></div>
         <div><dt>Slots used</dt><dd>{{plugins.length}} <small>/ {{maxSlots}}</small></dd></div>
-        <div><dt>Stored</dt><dd>{{storedBytes / 1024 | number: '1.1-1'}} <small>KB</small></dd></div>
+        <div><dt>Memory</dt><dd>{{usedMemory / 1024 | number: '1.0-0'}} <small>KB</small></dd></div>
     </dl>
 </header>
 
@@ -106,24 +105,31 @@
 
     <p-tabPanel [header]="'Installed (' + plugins.length + ')'">
         <section class="panel installed" *ngIf="plugins.length; else noPlugins">
-            <div *ngFor="let plugin of plugins" class="installed-row">
+            <div *ngFor="let plugin of plugins; trackBy: trackById" class="installed-row">
                 <div class="installed-id">
                     <span class="installed-name">{{plugin.name}} <span *ngIf="plugin.version" class="version num">v{{plugin.version}}</span></span>
-                    <span class="installed-state" [class.is-on]="plugin.running">{{stateText(plugin)}}</span>
+                    <span class="installed-state" [class.is-on]="plugin.running"
+                        [class.is-bad]="plugin.state === 'failed'" [class.is-warn]="plugin.state === 'held'">{{stateText(plugin)}}</span>
                     <div *ngIf="plugin.permissions.length" class="installed-tags">
                         <span *ngFor="let id of plugin.permissions" class="tag" [ngClass]="risks[permission(id).risk].class"
                             [title]="permission(id).label">{{permission(id).short}}</span>
                     </div>
                 </div>
                 <div class="installed-size">
-                    Size
-                    <div class="gauge"><span [style.width.%]="plugin.bytes / maxSourceBytes * 100"></span></div>
-                    <span class="num">{{plugin.bytes / 1024 | number: '1.1-1'}} of {{maxSourceBytes / 1024}} KB</span>
+                    Memory
+                    <div class="gauge"><span [style.width.%]="plugin.memory / maxMemoryBytes * 100"></span></div>
+                    <span class="num">{{plugin.memory / 1024 | number: '1.0-0'}} of {{maxMemoryBytes / 1024}} KB</span>
                 </div>
+                <button *ngIf="canRestart(plugin)" pButton type="button" class="p-button-secondary p-button-sm" label="Start again"
+                    [attr.aria-label]="'Start ' + plugin.name + ' again'" [disabled]="busy" (click)="setEnabled(plugin, true)"></button>
                 <button pButton type="button" class="p-button-danger p-button-sm p-button-text" icon="pi pi-trash" label="Uninstall"
                     [attr.aria-label]="'Uninstall ' + plugin.name" [disabled]="busy" (click)="askRemove(plugin)"></button>
                 <button type="button" role="switch" class="switch" [attr.aria-checked]="plugin.enabled"
                     [attr.aria-label]="'Enable ' + plugin.name" [disabled]="busy" (click)="setEnabled(plugin, !plugin.enabled)"><span></span></button>
+                <details *ngIf="plugin.log.length" class="installed-log">
+                    <summary>Log</summary>
+                    <div *ngFor="let line of plugin.log" class="code">{{line}}</div>
+                </details>
             </div>
         </section>
         <ng-template #noPlugins><p class="muted">No plugins installed yet.</p></ng-template>
