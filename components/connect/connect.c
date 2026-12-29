@@ -1,5 +1,6 @@
 
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -66,7 +67,7 @@ typedef enum {
 
 static bool is_scanning = false;
 static uint16_t ap_number = 0;
-static wifi_ap_record_t ap_info[MAX_AP_COUNT];
+static wifi_ap_record_t *ap_info; // MAX_AP_COUNT entries, in PSRAM
 static wifi_scan_mode_t s_scan_mode = WIFI_SCAN_MODE_NONE;
 static char s_target_ssid[33];
 static char s_target_pass[65];
@@ -520,6 +521,9 @@ void wifi_init(const char * wifi_ssid, const char * wifi_pass, const char * host
     _ip_addr_str = ip_addr_str;
 
     s_wifi_event_group = xEventGroupCreate();
+
+    ap_info = heap_caps_calloc_prefer(MAX_AP_COUNT, sizeof(*ap_info), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    ESP_ERROR_CHECK(ap_info ? ESP_OK : ESP_ERR_NO_MEM);
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());

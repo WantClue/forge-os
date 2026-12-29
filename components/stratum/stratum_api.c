@@ -15,6 +15,8 @@
 #include "esp_crt_bundle.h"
 #include "utils.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -27,12 +29,26 @@ static const char * TAG = "stratum_api";
 
 static StratumV1RxBuffer default_rx_buffer = {0};
 
-static RequestTiming request_timings[MAX_REQUEST_IDS];
+// MAX_REQUEST_IDS entries (16 KB), in PSRAM
+static _Atomic(RequestTiming *) request_timings;
+
+// Allocates on first use. Two pool tasks may get here at the same time.
+static RequestTiming* get_request_timings(void) {
+    RequestTiming *timings = atomic_load(&request_timings);
+    if (timings) return timings;
+
+    RequestTiming *fresh = heap_caps_calloc_prefer(MAX_REQUEST_IDS, sizeof(RequestTiming), 2,
+                                                   MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    if (!fresh) return NULL;
+    if (atomic_compare_exchange_strong(&request_timings, &timings, fresh)) return fresh;
+    heap_caps_free(fresh);
+    return timings;
+}
 
 static RequestTiming* get_request_timing(int request_id) {
     if (request_id < 0) return NULL;
-    int index = request_id % MAX_REQUEST_IDS;
-    return &request_timings[index];
+    RequestTiming *timings = get_request_timings();
+    return timings ? &timings[request_id % MAX_REQUEST_IDS] : NULL;
 }
 
 float STRATUM_V1_get_response_time_ms(int request_id, int64_t receive_time_us)
@@ -93,9 +109,9 @@ bool STRATUM_V1_initialize_buffer()
         return false;
     }
 
-    for (int i = 0; i < MAX_REQUEST_IDS; i++) {
-        request_timings[i].timestamp_us = 0;
-        request_timings[i].tracking = false;
+    RequestTiming *timings = get_request_timings();
+    if (timings) {
+        memset(timings, 0, MAX_REQUEST_IDS * sizeof(*timings));
     }
 
     return true;

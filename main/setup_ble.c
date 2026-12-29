@@ -65,8 +65,10 @@ static setup_ble_state_t setup_ble_state;
 static GlobalState *setup_ble_global_state;
 
 #if defined(CONFIG_BT_NIMBLE_ENABLED) && CONFIG_BT_NIMBLE_ENABLED
-static bool setup_ble_started;
-static bool setup_ble_synced;
+#define SETUP_BLE_SYNC_TIMEOUT_MS 2000
+
+static volatile bool setup_ble_started;
+static volatile bool setup_ble_synced;
 static bool classic_bt_mem_released;
 static uint8_t setup_ble_own_addr_type;
 static uint16_t setup_ble_status_val_handle;
@@ -603,18 +605,27 @@ void setup_ble_stop(void)
     }
 
     ESP_LOGI(TAG, "Stopping setup BLE");
+    // The host can't be stopped before it has finished starting
+    for (int waited = 0; !setup_ble_synced && waited < SETUP_BLE_SYNC_TIMEOUT_MS; waited += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+
+    setup_ble_started = false; // a dropped connection must not advertise again
     if (setup_ble_synced) {
         ble_gap_adv_stop();
     }
 
     int rc = nimble_port_stop();
-    if (rc == 0) {
-        nimble_port_deinit();
-    } else {
+    if (rc != 0) {
         ESP_LOGW(TAG, "Failed to stop NimBLE host: %d", rc);
+        setup_ble_started = true; // still running, so a later call can retry
+        return;
+    }
+    esp_err_t err = nimble_port_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to free BLE memory: %s", esp_err_to_name(err));
     }
 
-    setup_ble_started = false;
     setup_ble_synced = false;
     setup_ble_status_val_handle = 0;
 #endif

@@ -1,5 +1,6 @@
 
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_psram.h"
 #include "esp_system.h"
@@ -54,6 +55,15 @@ static void asic_shutdown_handler(void)
 #define AP_DISABLE_MAX_ATTEMPTS 3
 #define AP_TIMEOUT_TASK_STACK_SIZE 8192
 
+static void log_internal_ram(const char * when)
+{
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    ESP_LOGI(TAG, "Internal RAM %s: %u bytes free, largest block %u, minimum %u", when,
+             (unsigned int) heap_caps_get_free_size(caps),
+             (unsigned int) heap_caps_get_largest_free_block(caps),
+             (unsigned int) heap_caps_get_minimum_free_size(caps));
+}
+
 static void ap_timeout_task(void * pvParameters)
 {
     GlobalState * GLOBAL_STATE = (GlobalState *) pvParameters;
@@ -76,7 +86,8 @@ static void ap_timeout_task(void * pvParameters)
         for (int attempt = 1; attempt <= AP_DISABLE_MAX_ATTEMPTS; attempt++) {
             esp_err_t err = wifi_softap_off();
             if (err == ESP_OK) {
-                setup_ble_stop();
+                setup_ble_stop(); // only if it couldn't be stopped earlier
+                log_internal_ram("after setup");
                 ESP_LOGI(TAG, "Setup AP disabled; station WiFi remains active");
                 break;
             }
@@ -211,6 +222,13 @@ void app_main(void)
         }
     }
 
+    // Bluetooth is only for getting the miner online. Free its memory before
+    // the mining tasks need theirs.
+    log_internal_ram("before stopping Bluetooth");
+    setup_ble_stop();
+    vTaskDelay(pdMS_TO_TICKS(100)); // the idle task frees the stacks
+    log_internal_ram("after stopping Bluetooth");
+
     GLOBAL_STATE.new_stratum_version_rolling_msg = false;
 
     // Keep AP active for dual-mode operation (AP + STA)
@@ -243,6 +261,7 @@ void app_main(void)
     xTaskCreate(ASIC_result_task, "asic result", 8192, (void *) &GLOBAL_STATE, 15, NULL);
     xTaskCreate(hashrate_monitor_task, "hashrate monitor", 4096, (void *) &GLOBAL_STATE, 5, NULL);
     plugin_autostart(plugin_runtime_unsafe_boot());
+    log_internal_ram("after starting all tasks");
 }
 
 void MINER_set_wifi_status(wifi_status_t status, int retry_count, int reason)
