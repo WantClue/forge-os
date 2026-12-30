@@ -17,7 +17,7 @@ be registered there with `forge.every` or `forge.on_block`.
 | `forge.stats()` | `stats` | Table with `hashrate` (GH/s), `power` (W), `temp`, `vr_temp` (°C), `best_diff`, `shares_accepted`, `shares_rejected`, `blocks_found`, `uptime` (s) |
 | `forge.on_block(fn)` | `blocks` | Calls `fn(count)` when this miner finds a block |
 | `forge.blink()` | `led` | Blinks the status LED once, unless the user turned the LED off |
-| `forge.save(text)` | `storage` | Remembers up to 1024 bytes. Written to flash at most once a minute, so a power cut can lose the latest change |
+| `forge.save(text)` | `storage` | Remembers up to 1024 bytes. Changes are combined in RAM across plugin stops and restarts. First save can write immediately, then at most once per 5 minutes per storage slot. Device reset or power loss discards pending changes and resets the cooldown. |
 | `forge.load()` | `storage` | Returns the saved text, or `nil` |
 
 Limits: two enabled plugins, 64 KB of memory each, and 200,000 Lua instructions

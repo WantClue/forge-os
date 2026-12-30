@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "global_state.h"
 #include "nvs.h"
+#include "plugin_save.h"
 #include "plugin_vm.h"
 #include "system.h"
 
@@ -23,7 +24,6 @@
 #define SAVE_STACK 4096
 #define POLL_MS 250
 #define STOP_TIMEOUT_MS 5000
-#define SAVE_INTERVAL_MS 60000 // at most one flash write per minute and plugin
 
 static const char *TAG = "plugins";
 
@@ -38,7 +38,6 @@ typedef struct {
     plugin_status_t status;
     // Only touched by the plugin task
     plugin_vm_t *vm;
-    int64_t next_save_ms;
 } run_slot_t;
 
 static GlobalState *miner;
@@ -108,44 +107,77 @@ static const plugin_host_t host = {
 
 // ---------- Saved data ----------
 
-static struct {
-    TaskHandle_t task;
-    SemaphoreHandle_t done;
-    char key;
-    const void *data;
-    size_t len;
-    esp_err_t err;
-} saver;
+// Key by persistent storage slot, not the shorter-lived VM or run slot.
+// Allocate at most one buffer per storage key, in PSRAM, only on first use.
+static pending_save_t *pending[PLUGIN_SLOT_COUNT];
+static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;
+static TaskHandle_t saver;
 
+// Only the internal-stack task writes NVS. Hold save_lock through the commit
+// so removal cannot race a late write and resurrect the previous owner's data.
 static void save_task(void *arg)
 {
     (void)arg;
+    TickType_t wait = portMAX_DELAY;
     while (1) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        const char key[2] = {saver.key, 0};
-        nvs_handle_t handle;
-        saver.err = nvs_open_from_partition(PLUGIN_PARTITION, PLUGIN_DATA_NAMESPACE, NVS_READWRITE, &handle);
-        if (saver.err == ESP_OK) {
-            saver.err = nvs_set_blob(handle, key, saver.data, saver.len);
-            if (saver.err == ESP_OK) saver.err = nvs_commit(handle);
-            nvs_close(handle);
+        ulTaskNotifyTake(pdTRUE, wait);
+        wait = portMAX_DELAY;
+        for (int i = 0; i < PLUGIN_SLOT_COUNT; ++i) {
+            pthread_mutex_lock(&save_lock);
+            pending_save_t *s = pending[i];
+            if (s && save_due(s, host_now_ms())) {
+                const char key[2] = {'0' + i, 0};
+                nvs_handle_t handle;
+                esp_err_t err = nvs_open_from_partition(PLUGIN_PARTITION, PLUGIN_DATA_NAMESPACE, NVS_READWRITE, &handle);
+                if (err == ESP_OK) {
+                    err = nvs_set_blob(handle, key, s->data, s->len);
+                    if (err == ESP_OK) err = nvs_commit(handle);
+                    nvs_close(handle);
+                }
+                save_complete(s, host_now_ms(), err == ESP_OK);
+                if (err != ESP_OK) ESP_LOGW(TAG, "Slot %s: save failed, will retry: %s", key, esp_err_to_name(err));
+            }
+            if (s && s->dirty) {
+                // Sleep until the earliest pending deadline or a new notification.
+                int64_t left = s->next_ms - host_now_ms();
+                TickType_t delay = left > 0 ? pdMS_TO_TICKS(left) + 1 : 1;
+                if (delay < wait) wait = delay;
+            }
+            pthread_mutex_unlock(&save_lock);
         }
-        xSemaphoreGive(saver.done);
     }
 }
 
-static bool start_saver(void)
+static bool start_saver(char key)
 {
-    if (saver.task) return true;
-    if (!saver.done) saver.done = xSemaphoreCreateBinary();
-    if (saver.done && xTaskCreate(save_task, "plugin_save", SAVE_STACK, NULL, 1, &saver.task) == pdPASS) return true;
-    saver.task = NULL;
-    return false;
+    if (!saver && xTaskCreate(save_task, "plugin_save", SAVE_STACK, NULL, 1, &saver) != pdPASS) {
+        saver = NULL;
+        return false;
+    }
+    pthread_mutex_lock(&save_lock);
+    pending_save_t **entry = &pending[key - '0'];
+    if (!*entry) *entry = heap_caps_calloc(1, sizeof(**entry), MALLOC_CAP_SPIRAM);
+    bool ok = *entry != NULL;
+    pthread_mutex_unlock(&save_lock);
+    return ok;
+}
+
+void plugin_runtime_forget(char key)
+{
+    pthread_mutex_lock(&save_lock);
+    pending_save_t *s = pending[key - '0'];
+    if (s) save_forget(s);
+    pthread_mutex_unlock(&save_lock);
 }
 
 // Reads flash: only for callers with an internal stack.
 static void load_store(plugin_vm_t *vm, char slot_key)
 {
+    pthread_mutex_lock(&save_lock);
+    bool restored = save_restore(pending[slot_key - '0'], vm);
+    pthread_mutex_unlock(&save_lock);
+    if (restored) return;
+
     nvs_handle_t handle;
     if (nvs_open_from_partition(PLUGIN_PARTITION, PLUGIN_DATA_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return;
     const char key[2] = {slot_key, 0};
@@ -159,25 +191,21 @@ static void load_store(plugin_vm_t *vm, char slot_key)
 
 // ---------- Plugin task ----------
 
-static void save_store(run_slot_t *slot, bool now)
+static void save_store(run_slot_t *slot)
 {
-    plugin_vm_t *vm = slot->vm;
-    if (!vm->store_dirty || (!now && host_now_ms() < slot->next_save_ms)) return;
-    vm->store_dirty = false;
-    slot->next_save_ms = host_now_ms() + SAVE_INTERVAL_MS;
-
-    saver.key = slot->key;
-    saver.data = vm->store;
-    saver.len = vm->store_len;
-    xTaskNotifyGive(saver.task);
-    xSemaphoreTake(saver.done, portMAX_DELAY);
-    if (saver.err != ESP_OK) ESP_LOGW(TAG, "[%s] data not saved: %s", slot->id, esp_err_to_name(saver.err));
+    if (!slot->vm->store_dirty) return;
+    pthread_mutex_lock(&save_lock);
+    pending_save_t *s = pending[slot->key - '0'];
+    bool wake = !s->dirty;
+    save_stage(s, slot->vm);
+    pthread_mutex_unlock(&save_lock);
+    if (wake) xTaskNotifyGive(saver);
 }
 
 static void close_vm(run_slot_t *slot)
 {
     if (!slot->vm) return;
-    save_store(slot, true);
+    save_store(slot);
     plugin_vm_close(slot->vm);
     heap_caps_free(slot->vm);
     slot->vm = NULL;
@@ -187,8 +215,7 @@ static void end_plugin(run_slot_t *slot, plugin_state_t state)
 {
     char error[PLUGIN_ERROR_SIZE];
     snprintf(error, sizeof(error), "%s", state == PLUGIN_FAILED ? slot->vm->error : "");
-    // Save before the new state is visible: from then on the plugin can be
-    // started again, which reads the saved data.
+    // Stage pending data before a restart can load it.
     close_vm(slot);
     pthread_mutex_lock(&lock);
     slot->status.state = state;
@@ -224,7 +251,6 @@ static void step(run_slot_t *slot, bool block, uint32_t blocks)
     if (record) {
         ESP_LOGI(TAG, "[%s] starting", slot->id);
         slot->vm = new_vm;
-        slot->next_save_ms = 0;
         ok = plugin_vm_open(slot->vm, record->source, source_len);
         heap_caps_free(record);
         ESP_LOGI(TAG, "task stack minimum free: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -239,7 +265,7 @@ static void step(run_slot_t *slot, bool block, uint32_t blocks)
     } else if (ok && plugin_vm_idle(slot->vm)) {
         end_plugin(slot, PLUGIN_FINISHED);
     } else {
-        save_store(slot, false);
+        save_store(slot);
         pthread_mutex_lock(&lock);
         slot->status.memory = slot->vm->budget.used;
         pthread_mutex_unlock(&lock);
@@ -296,13 +322,14 @@ static run_slot_t *find_slot(const char *id, bool claim)
 
 bool plugin_runtime_start(char key, const plugin_record_t *record, size_t source_len)
 {
+    if (key < '0' || key >= '0' + PLUGIN_SLOT_COUNT) return false;
     uint16_t caps = record->manifest.grants.caps;
     if (!task && xTaskCreateWithCaps(plugin_task, "plugins", LUA_STACK, NULL, 1, &task, LUA_STACK_CAPS) != pdPASS) {
         ESP_LOGE(TAG, "No memory for the plugin task");
         task = NULL;
         return false;
     }
-    if ((caps & PLUGIN_CAP_STORAGE) && !start_saver()) {
+    if ((caps & PLUGIN_CAP_STORAGE) && !start_saver(key)) {
         ESP_LOGE(TAG, "No memory for the save task");
         return false;
     }

@@ -18,7 +18,6 @@
 #ifdef ESP_PLATFORM
 #include "plugin_storage.h"
 #endif
-#define SLOT_COUNT 8
 
 // Lua source grows when it is escaped as JSON.
 #define BODY_LIMIT 24576
@@ -143,7 +142,7 @@ static bool add_status(cJSON *item, const char *id)
 static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *record)
 {
     cJSON *list = cJSON_CreateArray();
-    for (int i = 0; i < SLOT_COUNT; ++i) {
+    for (int i = 0; i < PLUGIN_SLOT_COUNT; ++i) {
         const char key[2] = {'0' + i, 0};
         size_t source_len = 0;
         esp_err_t err = load_record(handle, key, record, &source_len);
@@ -181,7 +180,7 @@ static esp_err_t list_plugins(httpd_req_t *req, nvs_handle_t handle, plugin_reco
 static int count_other_enabled(nvs_handle_t handle, plugin_record_t *record, const char *id)
 {
     int count = 0;
-    for (int i = 0; i < SLOT_COUNT; ++i) {
+    for (int i = 0; i < PLUGIN_SLOT_COUNT; ++i) {
         const char key[2] = {'0' + i, 0};
         size_t source_len = 0;
         esp_err_t err = load_record(handle, key, record, &source_len);
@@ -195,6 +194,7 @@ static int count_other_enabled(nvs_handle_t handle, plugin_record_t *record, con
 // Forgets what the previous plugin in this slot saved.
 static bool erase_plugin_data(const char *key)
 {
+    plugin_runtime_forget(key[0]);
     nvs_handle_t handle;
     if (nvs_open_from_partition(PLUGIN_PARTITION, PLUGIN_DATA_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return false;
     esp_err_t err = nvs_erase_key(handle, key);
@@ -213,7 +213,7 @@ static esp_err_t manage(httpd_req_t *req, nvs_handle_t handle, plugin_record_t *
 
     char free_slot = 0;
     char key[2] = {0};
-    for (int i = 0; i < SLOT_COUNT; ++i) {
+    for (int i = 0; i < PLUGIN_SLOT_COUNT; ++i) {
         key[0] = '0' + i;
         size_t source_len = 0;
         esp_err_t err = load_record(handle, key, record, &source_len);
@@ -426,7 +426,7 @@ void plugin_autostart(bool hold)
     nvs_handle_t handle;
     if (record && mount_storage() == ESP_OK &&
         nvs_open_from_partition(PLUGIN_PARTITION, "lua", NVS_READONLY, &handle) == ESP_OK) {
-        for (int i = 0; i < SLOT_COUNT; ++i) {
+        for (int i = 0; i < PLUGIN_SLOT_COUNT; ++i) {
             const char key[2] = {'0' + i, 0};
             size_t source_len = 0;
             if (load_record(handle, key, record, &source_len) != ESP_OK || !record->enabled ||

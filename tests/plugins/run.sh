@@ -15,7 +15,7 @@ for src in "$lua"/l*.c; do
 done
 "${CC:-cc}" "${flags[@]}" -c "$cjson" -o "$out/cJSON.o"
 ar rcs "$out/lua.a" "$out"/*.o
-for test in validate api storage vm; do
+for test in validate api storage vm save; do
     "${CC:-cc}" "${flags[@]}" -Wall -Werror "tests/plugins/$test.c" "$out/lua.a" -lm -o "$out/$test"
     args=()
     [[ $test == vm ]] && args=(examples/plugins/{block-party,heartbeat}/main.lua)

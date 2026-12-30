@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "plugin_record.h"
 
+#define PLUGIN_SLOT_COUNT 8
 #define PLUGIN_RUN_MAX 2
 #define PLUGIN_LOG_LINES 8
 #define PLUGIN_LOG_WIDTH 96
@@ -31,13 +32,15 @@ void plugin_runtime_init(void *global_state);
 // watchdog or overheated.
 bool plugin_runtime_unsafe_boot(void);
 
-// The caller serializes these three (they run under the storage lock).
+// The caller serializes these operations (they run under the storage lock).
 // They access flash, so the caller's stack has to be in internal RAM.
 // start copies the record. Starting a running plugin does nothing.
 bool plugin_runtime_start(char slot, const plugin_record_t *record, size_t source_len);
 void plugin_runtime_hold(char slot, const plugin_record_t *record);
 // Waits until the plugin is gone. False if it didn't stop in time.
 bool plugin_runtime_stop(const char *id);
+// After stop, before erasing or reusing the storage key.
+void plugin_runtime_forget(char key);
 
 // Parses the source on a temporary task with a large PSRAM stack, without
 // running it. Returns NULL, or what is wrong with it.

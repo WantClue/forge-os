@@ -31,7 +31,8 @@ static int httpd_resp_sendstr(httpd_req_t *r,const char *s){assert(strlen(s)<siz
 static int httpd_req_recv(httpd_req_t *r,char *p,size_t n){if(n>3)n=3;memcpy(p,r->data,n);r->data+=n;return n;}
 static unsigned char store[8][9000];
 static size_t sizes[8];
-static int init_calls, data_erased;
+static int init_calls, data_erased, forgotten;
+void plugin_runtime_forget(char key){assert(key >= '0' && key < '8'); forgotten++;}
 static bool claimed;
 static bool plugin_storage_claimed(void){return claimed;}
 #include "plugin_runtime.h"
@@ -120,7 +121,7 @@ static void signatures(void){
     assert(call(HTTP_DELETE,BASE "/signed","")==200);
 }
 static void running(void){
-    assert(call(HTTP_PUT,BASE "/a",LUA("return 1"))==201 && data_erased);
+    assert(call(HTTP_PUT,BASE "/a",LUA("return 1"))==201 && data_erased && forgotten == data_erased);
     assert(call(HTTP_PUT,BASE "/b",LUA("return 1"))==201);
     assert(call(HTTP_PUT,BASE "/c",LUA("return 1"))==201);
     assert(call(HTTP_PUT,BASE "/net",package("return 1",PERMS,PERMS))==201);
